@@ -1,0 +1,55 @@
+# Unity generated data
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+/[Aa]ssets/AssetStoreTools*
+
+# Build output
+/[Bb]uild/
+/[Bb]uilds/
+/ExportedObj/
+
+# IDE caches and generated project files
+/.vs/
+/.idea/
+/.vscode/
+/.gradle/
+*.csproj
+*.unityproj
+*.sln
+*.slnx
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.svd
+*.opendb
+*.VC.db
+*.booproj
+*.pidb.meta
+*.pdb
+*.mdb
+*.dmp
+*.stackdump
+
+# Unity crash reports
+/sysinfo.txt
+/mono_crash.*
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local agent notes
+/STATE.md
+/GOALS.md
+/AGENTS.md
+
+# Keep Assets (including .meta), Packages/manifest.json,
+# Packages/packages-lock.json, and ProjectSettings under version control.
