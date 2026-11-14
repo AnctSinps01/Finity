@@ -66,8 +66,8 @@ namespace FinityDemo
         const float DegreesPerPixel = 0.22f;
         const float WheelExponent = 0.18f;
 
-        float longitude = -35f;
-        float latitude = 20f;
+        // Same initial view as latitude 20°, longitude -35°; no geographic up lock.
+        Quaternion orbitRotation = Quaternion.Euler(20f, -55f, 0f);
         float altitude = 18f;
         Vector3 previousMouse;
         bool dragging;
@@ -98,10 +98,7 @@ namespace FinityDemo
                 Vector3 mouse = Input.mousePosition;
                 Vector3 delta = mouse - previousMouse;
                 previousMouse = mouse;
-                float distanceFactor = Mathf.Clamp(altitude / 18f, 0.02f, 50f);
-                float orbitSensitivity = DegreesPerPixel * distanceFactor;
-                longitude -= delta.x * orbitSensitivity;
-                latitude = Mathf.Clamp(latitude - delta.y * orbitSensitivity, -89f, 89f);
+                ApplyOrbitDrag(new Vector2(delta.x, delta.y));
             }
 
             float wheel = Input.mouseScrollDelta.y;
@@ -111,13 +108,20 @@ namespace FinityDemo
             UpdateCamera();
         }
 
+        void ApplyOrbitDrag(Vector2 delta)
+        {
+            float sensitivity = DegreesPerPixel * Mathf.Min(altitude / 18f, 50f);
+            Quaternion yaw = Quaternion.AngleAxis(delta.x * sensitivity, Vector3.up);
+            Quaternion pitch = Quaternion.AngleAxis(-delta.y * sensitivity, Vector3.right);
+            // Right multiplication rotates in the current camera frame.
+            // Normalize to avoid drift after long sequences of small drags.
+            orbitRotation = (orbitRotation * yaw * pitch).normalized;
+        }
+
         void UpdateCamera()
         {
-            float lat = latitude * Mathf.Deg2Rad;
-            float lon = longitude * Mathf.Deg2Rad;
-            Vector3 radial = new Vector3(Mathf.Cos(lat) * Mathf.Cos(lon), Mathf.Sin(lat), Mathf.Cos(lat) * Mathf.Sin(lon));
-            transform.position = radial * (PlanetRadius + altitude);
-            transform.LookAt(Vector3.zero, Vector3.up);
+            Vector3 radial = orbitRotation * Vector3.back;
+            transform.SetPositionAndRotation(radial * (PlanetRadius + altitude), orbitRotation);
 
             if (viewCamera == null || proxy == null) return;
             viewCamera.farClipPlane = Mathf.Max(1000f, Mathf.Min(MaxAltitude, PlanetRadius + altitude + 100f));

@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace FinityDemo
 {
@@ -11,52 +10,70 @@ namespace FinityDemo
         const int RootSiteCount = 256;
         const int LevelCount = 5;
         const int ChildrenPerCell = 4;
-        const int ArcSegments = 3;
-        const double VisibleFaceEpsilon = 1e-10;
-        const double ClipEpsilon = 1e-7;
-        const float EdgeKeyScale = 100000f;
+        const int RootLookupWidth = 512;
+        const int RootLookupHeight = 256;
+        const int RootLookupRowsPerFrame = 4;
+        const int ParentsPerFrame = 128;
+        const float VisibleFaceEpsilon = 1e-10f;
+        const float ClipEpsilon = 1e-7f;
 
-        readonly List<Vector3> sites = new List<Vector3>();
+        readonly List<Vector3> rootSites = new List<Vector3>(RootSiteCount);
+        readonly List<Vector4> hierarchicalSites = new List<Vector4>(87296);
         readonly List<Face> hullFaces = new List<Face>();
-        readonly List<GameObject> roadObjects = new List<GameObject>();
+        readonly List<Vector2Int> rootNeighborRanges = new List<Vector2Int>(RootSiteCount);
+        readonly List<int> rootNeighbors = new List<int>();
         ulong randomState = 0xD1B54A32D192ED03UL;
         Vector3 hullInterior;
+        Material planetMaterial;
+        Texture2D rootLookup;
+        ComputeBuffer siteBuffer;
+        ComputeBuffer rootRangesBuffer;
+        ComputeBuffer rootNeighborsBuffer;
 
         public static string Status { get; private set; } = "Waiting for scene startup";
 
         IEnumerator Start()
         {
-            Status = "Generating root cells";
+            Renderer proxy = GameObject.Find("Planet Ray Proxy")?.GetComponent<Renderer>();
+            if (proxy == null || proxy.sharedMaterial == null)
+            {
+                Status = "Planet shader material missing";
+                Debug.LogError("[SphericalRoadNetwork] Planet Ray Proxy material was not found.");
+                yield break;
+            }
+            planetMaterial = proxy.sharedMaterial;
+
+            Status = "Generating root sites";
             GenerateRootSites();
             BuildConvexHull();
+            BuildRootAdjacency();
+            ValidateRootAdjacency();
             List<Cell> cells = BuildRootVoronoiCells();
-            if (cells.Count != RootSiteCount)
+            if (cells.Count != RootSiteCount || hullFaces.Count != 2 * RootSiteCount - 4)
             {
                 Status = "Root cell generation failed";
-                Debug.LogError($"[SphericalRoadNetwork] Expected {RootSiteCount} root cells, got {cells.Count}.");
+                Debug.LogError($"[SphericalRoadNetwork] Invalid root tessellation: sites={rootSites.Count}, cells={cells.Count}, hullFaces={hullFaces.Count}.");
                 yield break;
             }
 
-            for (int level = 0; level < LevelCount; level++)
-            {
-                Status = $"Building road layer {level + 1}/{LevelCount} ({cells.Count:N0} cells)";
-                yield return BuildRoadLayer(level, cells);
-                Debug.Log($"[SphericalRoadNetwork] level={level} cells={levelCellCount}");
+            Status = "Building local root-site lookup";
+            yield return BuildRootLookup();
 
-                if (level + 1 >= LevelCount) continue;
+            for (int level = 0; level < LevelCount - 1; level++)
+            {
                 Status = $"Subdividing cells for level {level + 2}/{LevelCount}";
                 var children = new List<Cell>(cells.Count * ChildrenPerCell);
-                const int parentsPerFrame = 128;
                 for (int i = 0; i < cells.Count; i++)
                 {
                     Cell[] childCells = SubdivideCell(cells[i]);
                     children.AddRange(childCells);
-                    if ((i + 1) % parentsPerFrame == 0)
+                    if ((i + 1) % ParentsPerFrame == 0)
                     {
                         Status = $"Subdividing level {level + 2}/{LevelCount}: {i + 1:N0}/{cells.Count:N0} parents";
                         yield return null;
                     }
                 }
+
                 if (children.Count != cells.Count * ChildrenPerCell)
                 {
                     Status = "Cell subdivision failed";
@@ -66,10 +83,29 @@ namespace FinityDemo
                 cells = children;
             }
 
-            Status = "Road network ready: 5 levels";
-        }
+            const int ExpectedSiteCount = 87296;
+            if (hierarchicalSites.Count != ExpectedSiteCount)
+            {
+                Status = "Hierarchy site count mismatch";
+                Debug.LogError($"[SphericalRoadNetwork] expected {ExpectedSiteCount} sites, got {hierarchicalSites.Count}.");
+                yield break;
+            }
 
-        int levelCellCount;
+            siteBuffer = new ComputeBuffer(hierarchicalSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
+            siteBuffer.SetData(hierarchicalSites);
+            rootRangesBuffer = new ComputeBuffer(RootSiteCount, sizeof(int) * 2, ComputeBufferType.Structured);
+            rootNeighborsBuffer = new ComputeBuffer(rootNeighbors.Count, sizeof(int), ComputeBufferType.Structured);
+            rootRangesBuffer.SetData(rootNeighborRanges);
+            rootNeighborsBuffer.SetData(rootNeighbors);
+            planetMaterial.SetBuffer("_CellSites", siteBuffer);
+            planetMaterial.SetBuffer("_RootRanges", rootRangesBuffer);
+            planetMaterial.SetBuffer("_RootNeighbors", rootNeighborsBuffer);
+            planetMaterial.SetTexture("_RootLookup", rootLookup);
+            planetMaterial.SetFloat("_RoadHalfWidthPixels", 0.8f);
+            planetMaterial.SetInt("_RoadsReady", 1);
+            Status = "Road shader ready: 5 levels";
+            Debug.Log($"[SphericalRoadNetwork] levels={LevelCount} sites={hierarchicalSites.Count} rootLookup={RootLookupWidth}x{RootLookupHeight}; root nearest search uses Delaunay adjacency walk; boundaries are analytic great-circle bisectors.");
+        }
 
         void GenerateRootSites()
         {
@@ -78,7 +114,9 @@ namespace FinityDemo
                 float z = (float)(2.0 * NextUnit() - 1.0);
                 float phi = (float)(2.0 * Math.PI * NextUnit());
                 float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
-                sites.Add(new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi)));
+                Vector3 site = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
+                rootSites.Add(site);
+                hierarchicalSites.Add(new Vector4(site.x, site.y, site.z, 0f));
             }
         }
 
@@ -92,20 +130,177 @@ namespace FinityDemo
             return (value >> 11) * (1.0 / 9007199254740992.0);
         }
 
+        IEnumerator BuildRootLookup()
+        {
+            rootLookup = new Texture2D(RootLookupWidth, RootLookupHeight, TextureFormat.R8, false, true)
+            {
+                name = "Spherical Root Site Seed Lookup",
+                filterMode = FilterMode.Point,
+                wrapModeU = TextureWrapMode.Repeat,
+                wrapModeV = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.DontSave
+            };
+
+            var pixels = new byte[RootLookupWidth * RootLookupHeight];
+            for (int y0 = 0; y0 < RootLookupHeight; y0 += RootLookupRowsPerFrame)
+            {
+                int yEnd = Math.Min(RootLookupHeight, y0 + RootLookupRowsPerFrame);
+                for (int y = y0; y < yEnd; y++)
+                {
+                    float z = 2f * ((y + 0.5f) / RootLookupHeight) - 1f;
+                    float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
+                    for (int x = 0; x < RootLookupWidth; x++)
+                    {
+                        float phi = 2f * Mathf.PI * ((x + 0.5f) / RootLookupWidth - 0.5f);
+                        Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
+                        pixels[y * RootLookupWidth + x] = FindNearestRootSite(direction);
+                    }
+                }
+                Status = $"Building root seed lookup: {yEnd}/{RootLookupHeight} rows";
+                yield return null;
+            }
+
+            rootLookup.SetPixelData(pixels, 0);
+            rootLookup.Apply(false, true);
+        }
+
+        byte FindNearestRootSite(Vector3 direction)
+        {
+            int best = 0;
+            float bestScore = float.NegativeInfinity;
+            for (int i = 0; i < rootSites.Count; i++)
+            {
+                float score = Vector3.Dot(direction, rootSites[i]);
+                if (score > bestScore) { bestScore = score; best = i; }
+            }
+            return (byte)best;
+        }
+
+        void BuildRootAdjacency()
+        {
+            var neighbors = new HashSet<int>[RootSiteCount];
+            for (int i = 0; i < neighbors.Length; i++) neighbors[i] = new HashSet<int>();
+            foreach (Face face in hullFaces)
+            {
+                AddRootNeighbor(neighbors, face.a, face.b);
+                AddRootNeighbor(neighbors, face.b, face.c);
+                AddRootNeighbor(neighbors, face.c, face.a);
+            }
+
+            rootNeighborRanges.Clear();
+            rootNeighbors.Clear();
+            for (int i = 0; i < neighbors.Length; i++)
+            {
+                int start = rootNeighbors.Count;
+                var ordered = new List<int>(neighbors[i]);
+                ordered.Sort();
+                rootNeighbors.AddRange(ordered);
+                rootNeighborRanges.Add(new Vector2Int(start, ordered.Count));
+            }
+        }
+
+        void ValidateRootAdjacency()
+        {
+            const int probes = 4096;
+            int maxWalkSteps = 0;
+            double goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
+            for (int probe = 0; probe < probes; probe++)
+            {
+                float z = 1f - 2f * ((probe + 0.5f) / probes);
+                float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
+                float phi = (float)(probe * goldenAngle);
+                Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
+                int start = (probe * 73 + 19) % RootSiteCount;
+                int found = WalkRootNeighbors(direction, start, out int steps);
+                if (found < 0)
+                {
+                    Debug.LogError($"[SphericalRoadNetwork] root neighbor walk failed to converge at probe {probe}.");
+                    return;
+                }
+                maxWalkSteps = Mathf.Max(maxWalkSteps, steps);
+
+                int exactBest = -1, exactSecond = -1;
+                float bestScore = float.NegativeInfinity, secondScore = float.NegativeInfinity;
+                for (int site = 0; site < rootSites.Count; site++)
+                {
+                    float score = Vector3.Dot(direction, rootSites[site]);
+                    if (score > bestScore)
+                    {
+                        secondScore = bestScore; exactSecond = exactBest;
+                        bestScore = score; exactBest = site;
+                    }
+                    else if (score > secondScore)
+                    {
+                        secondScore = score; exactSecond = site;
+                    }
+                }
+                if (found != exactBest)
+                {
+                    Debug.LogError($"[SphericalRoadNetwork] root neighbor mismatch at probe {probe}: got={found} expected={exactBest}.");
+                    return;
+                }
+
+                Vector2Int range = rootNeighborRanges[found];
+                int nearestNeighbor = -1;
+                float nearestNeighborScore = float.NegativeInfinity;
+                for (int i = 0; i < range.y; i++)
+                {
+                    int neighbor = rootNeighbors[range.x + i];
+                    float score = Vector3.Dot(direction, rootSites[neighbor]);
+                    if (score > nearestNeighborScore) { nearestNeighborScore = score; nearestNeighbor = neighbor; }
+                }
+                if (nearestNeighbor != exactSecond)
+                {
+                    Debug.LogError($"[SphericalRoadNetwork] second-root neighbor mismatch at probe {probe}: got={nearestNeighbor} expected={exactSecond}.");
+                    return;
+                }
+            }
+            Debug.Log($"[SphericalRoadNetwork] root adjacency validation probes={probes} mismatches=0 maxWalkSteps={maxWalkSteps}");
+        }
+
+        int WalkRootNeighbors(Vector3 direction, int start, out int steps)
+        {
+            int current = start;
+            float currentScore = Vector3.Dot(direction, rootSites[current]);
+            for (steps = 0; steps < 64; steps++)
+            {
+                Vector2Int range = rootNeighborRanges[current];
+                bool moved = false;
+                for (int i = 0; i < range.y; i++)
+                {
+                    int neighbor = rootNeighbors[range.x + i];
+                    float score = Vector3.Dot(direction, rootSites[neighbor]);
+                    if (score <= currentScore) continue;
+                    current = neighbor;
+                    currentScore = score;
+                    moved = true;
+                    break;
+                }
+                if (!moved) return current;
+            }
+            return -1;
+        }
+
+        static void AddRootNeighbor(HashSet<int>[] neighbors, int a, int b)
+        {
+            neighbors[a].Add(b);
+            neighbors[b].Add(a);
+        }
+
         void BuildConvexHull()
         {
             int a = 0;
             int b = FarthestFrom(a);
             int c = FarthestFromLine(a, b);
             int d = FarthestFromPlane(a, b, c);
-            hullInterior = (sites[a] + sites[b] + sites[c] + sites[d]) * 0.25f;
+            hullInterior = (rootSites[a] + rootSites[b] + rootSites[c] + rootSites[d]) * 0.25f;
             hullFaces.Add(Orient(a, b, c));
             hullFaces.Add(Orient(a, d, b));
             hullFaces.Add(Orient(a, c, d));
             hullFaces.Add(Orient(b, d, c));
 
             var initial = new HashSet<int> { a, b, c, d };
-            for (int point = 0; point < sites.Count; point++)
+            for (int point = 0; point < rootSites.Count; point++)
                 if (!initial.Contains(point)) AddHullPoint(point);
 
             var hullEdges = new HashSet<IndexEdge>();
@@ -115,7 +310,7 @@ namespace FinityDemo
                 hullEdges.Add(new IndexEdge(face.b, face.c));
                 hullEdges.Add(new IndexEdge(face.c, face.a));
             }
-            Debug.Log($"[SphericalRoadNetwork] rootSites={sites.Count} voronoiVertices={hullFaces.Count} rootRoads={hullEdges.Count}");
+            Debug.Log($"[SphericalRoadNetwork] rootSites={rootSites.Count} voronoiVertices={hullFaces.Count} rootRoads={hullEdges.Count}");
             if (hullFaces.Count != 2 * RootSiteCount - 4 || hullEdges.Count != 3 * RootSiteCount - 6)
                 Debug.LogError("[SphericalRoadNetwork] Root spherical triangulation is not closed.");
         }
@@ -124,9 +319,9 @@ namespace FinityDemo
         {
             int result = origin == 0 ? 1 : 0;
             float best = -1f;
-            for (int i = 0; i < sites.Count; i++)
+            for (int i = 0; i < rootSites.Count; i++)
             {
-                float distance = (sites[i] - sites[origin]).sqrMagnitude;
+                float distance = (rootSites[i] - rootSites[origin]).sqrMagnitude;
                 if (distance > best) { best = distance; result = i; }
             }
             return result;
@@ -134,13 +329,13 @@ namespace FinityDemo
 
         int FarthestFromLine(int a, int b)
         {
-            Vector3 axis = (sites[b] - sites[a]).normalized;
+            Vector3 axis = (rootSites[b] - rootSites[a]).normalized;
             int result = -1;
             float best = -1f;
-            for (int i = 0; i < sites.Count; i++)
+            for (int i = 0; i < rootSites.Count; i++)
             {
                 if (i == a || i == b) continue;
-                float distance = Vector3.Cross(sites[i] - sites[a], axis).sqrMagnitude;
+                float distance = Vector3.Cross(rootSites[i] - rootSites[a], axis).sqrMagnitude;
                 if (distance > best) { best = distance; result = i; }
             }
             return result;
@@ -148,13 +343,13 @@ namespace FinityDemo
 
         int FarthestFromPlane(int a, int b, int c)
         {
-            Vector3 normal = Vector3.Cross(sites[b] - sites[a], sites[c] - sites[a]).normalized;
+            Vector3 normal = Vector3.Cross(rootSites[b] - rootSites[a], rootSites[c] - rootSites[a]).normalized;
             int result = -1;
             float best = -1f;
-            for (int i = 0; i < sites.Count; i++)
+            for (int i = 0; i < rootSites.Count; i++)
             {
                 if (i == a || i == b || i == c) continue;
-                float distance = Mathf.Abs(Vector3.Dot(normal, sites[i] - sites[a]));
+                float distance = Mathf.Abs(Vector3.Dot(normal, rootSites[i] - rootSites[a]));
                 if (distance > best) { best = distance; result = i; }
             }
             return result;
@@ -162,8 +357,8 @@ namespace FinityDemo
 
         Face Orient(int a, int b, int c)
         {
-            Vector3 normal = Vector3.Cross(sites[b] - sites[a], sites[c] - sites[a]);
-            return Vector3.Dot(normal, hullInterior - sites[a]) < 0f
+            Vector3 normal = Vector3.Cross(rootSites[b] - rootSites[a], rootSites[c] - rootSites[a]);
+            return Vector3.Dot(normal, hullInterior - rootSites[a]) < 0f
                 ? new Face(a, b, c) : new Face(a, c, b);
         }
 
@@ -175,9 +370,9 @@ namespace FinityDemo
             for (int i = 0; i < hullFaces.Count; i++)
             {
                 Face face = hullFaces[i];
-                Vector3 a = sites[face.a];
-                Vector3 normal = Vector3.Cross(sites[face.b] - a, sites[face.c] - a);
-                if (Vector3.Dot(normal, sites[point] - a) <= VisibleFaceEpsilon) continue;
+                Vector3 a = rootSites[face.a];
+                Vector3 normal = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a);
+                if (Vector3.Dot(normal, rootSites[point] - a) <= VisibleFaceEpsilon) continue;
                 visible[i] = true;
                 anyVisible = true;
                 AddHorizonEdge(horizon, face.a, face.b);
@@ -204,14 +399,14 @@ namespace FinityDemo
 
         List<Cell> BuildRootVoronoiCells()
         {
-            var cells = new List<Cell>(sites.Count);
-            for (int site = 0; site < sites.Count; site++)
+            var cells = new List<Cell>(rootSites.Count);
+            for (int site = 0; site < rootSites.Count; site++)
                 cells.Add(new Cell(site, new List<Vector3>()));
 
             foreach (Face face in hullFaces)
             {
-                Vector3 a = sites[face.a];
-                Vector3 normal = Vector3.Cross(sites[face.b] - a, sites[face.c] - a).normalized;
+                Vector3 a = rootSites[face.a];
+                Vector3 normal = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a).normalized;
                 Vector3 circumcenter = normal;
                 if (Vector3.Dot(circumcenter, a) < 0f) circumcenter = -circumcenter;
                 cells[face.a].vertices.Add(circumcenter);
@@ -225,7 +420,7 @@ namespace FinityDemo
 
         void SortAroundSite(Cell cell)
         {
-            Vector3 center = sites[cell.site];
+            Vector3 center = rootSites[cell.site];
             Vector3 reference = Mathf.Abs(center.y) < 0.9f ? Vector3.up : Vector3.right;
             Vector3 axisX = Vector3.Cross(reference, center).normalized;
             Vector3 axisY = Vector3.Cross(center, axisX).normalized;
@@ -242,7 +437,10 @@ namespace FinityDemo
             var children = new Cell[ChildrenPerCell];
             var childSites = new Vector3[ChildrenPerCell];
             for (int i = 0; i < ChildrenPerCell; i++)
+            {
                 childSites[i] = SampleInside(parent.vertices);
+                hierarchicalSites.Add(new Vector4(childSites[i].x, childSites[i].y, childSites[i].z, 0f));
+            }
 
             for (int i = 0; i < childSites.Length; i++)
             {
@@ -272,9 +470,7 @@ namespace FinityDemo
             float choice = (float)NextUnit() * total;
             int triangle = 0;
             while (triangle < areas.Length - 1 && choice > areas[triangle])
-            {
                 choice -= areas[triangle++];
-            }
 
             float u = (float)NextUnit();
             float v = (float)NextUnit();
@@ -291,18 +487,17 @@ namespace FinityDemo
             if (polygon.Count == 0 || normal.sqrMagnitude < 1e-12f) return output;
 
             Vector3 previous = polygon[polygon.Count - 1];
-            double previousSide = Vector3.Dot(previous, normal);
+            float previousSide = Vector3.Dot(previous, normal);
             bool previousInside = previousSide >= -ClipEpsilon;
             for (int i = 0; i < polygon.Count; i++)
             {
                 Vector3 current = polygon[i];
-                double currentSide = Vector3.Dot(current, normal);
+                float currentSide = Vector3.Dot(current, normal);
                 bool currentInside = currentSide >= -ClipEpsilon;
                 if (currentInside != previousInside)
                     output.Add(IntersectGreatCircles(previous, current, normal));
                 if (currentInside) output.Add(current);
                 previous = current;
-                previousSide = currentSide;
                 previousInside = currentInside;
             }
             return RemoveAdjacentDuplicates(output);
@@ -329,94 +524,32 @@ namespace FinityDemo
             return polygon;
         }
 
-        IEnumerator BuildRoadLayer(int level, List<Cell> cells)
-        {
-            levelCellCount = cells.Count;
-            var vertices = new List<Vector3>();
-            var indices = new List<int>();
-            var uniqueEdges = new HashSet<QuantizedEdge>();
-            float radius = OrbitPreviewController.PlanetRadius;
-            float lift = 0.012f + level * 0.002f;
-            const int cellsPerFrame = 512;
-
-            for (int cellIndex = 0; cellIndex < cells.Count; cellIndex++)
-            {
-                List<Vector3> polygon = cells[cellIndex].vertices;
-                for (int i = 0; i < polygon.Count; i++)
-                {
-                    Vector3 a = polygon[i];
-                    Vector3 b = polygon[(i + 1) % polygon.Count];
-                    var key = new QuantizedEdge(a, b);
-                    if (!uniqueEdges.Add(key)) continue;
-                    AddGreatCircleLine(a, b, radius + lift, vertices, indices);
-                }
-                if ((cellIndex + 1) % cellsPerFrame == 0)
-                {
-                    Status = $"Building road layer {level + 1}/{LevelCount}: {cellIndex + 1:N0}/{cells.Count:N0} cells";
-                    yield return null;
-                }
-            }
-
-            var mesh = new Mesh { name = $"Cell Boundary Roads L{level}" };
-            mesh.indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
-            mesh.SetVertices(vertices);
-            mesh.SetIndices(indices, MeshTopology.Lines, 0, true);
-            mesh.UploadMeshData(true);
-
-            var roadObject = new GameObject($"Cell Boundary Roads L{level}");
-            roadObject.transform.SetParent(transform, false);
-            roadObject.AddComponent<MeshFilter>().sharedMesh = mesh;
-            var renderer = roadObject.AddComponent<MeshRenderer>();
-            renderer.sharedMaterial = CreateRoadMaterial();
-            renderer.shadowCastingMode = ShadowCastingMode.Off;
-            renderer.receiveShadows = false;
-            roadObjects.Add(roadObject);
-            Debug.Log($"[SphericalRoadNetwork] level={level} cells={cells.Count} edges={uniqueEdges.Count}");
-        }
-
-        static void AddGreatCircleLine(Vector3 a, Vector3 b, float radius, List<Vector3> vertices, List<int> indices)
-        {
-            Vector3 previous = a * radius;
-            for (int segment = 1; segment <= ArcSegments; segment++)
-            {
-                float t = segment / (float)ArcSegments;
-                Vector3 next = Vector3.Slerp(a, b, t).normalized * radius;
-                int first = vertices.Count;
-                vertices.Add(previous);
-                vertices.Add(next);
-                indices.Add(first);
-                indices.Add(first + 1);
-                previous = next;
-            }
-        }
-
-        static Material CreateRoadMaterial()
-        {
-            Shader shader = Shader.Find("Unlit/Color");
-            if (shader == null) shader = Shader.Find("Sprites/Default");
-            var material = new Material(shader)
-            {
-                name = "Black Cell Boundary Roads",
-                color = Color.black,
-                hideFlags = HideFlags.DontSave
-            };
-            return material;
-        }
-
         void OnDestroy()
         {
-            for (int i = 0; i < roadObjects.Count; i++)
+            if (planetMaterial != null) planetMaterial.SetInt("_RoadsReady", 0);
+            if (siteBuffer != null)
             {
-                MeshFilter filter = roadObjects[i].GetComponent<MeshFilter>();
-                if (filter != null && filter.sharedMesh != null) Destroy(filter.sharedMesh);
-                Renderer renderer = roadObjects[i].GetComponent<Renderer>();
-                if (renderer != null && renderer.sharedMaterial != null) Destroy(renderer.sharedMaterial);
-                Destroy(roadObjects[i]);
+                siteBuffer.Release();
+                siteBuffer = null;
             }
-            roadObjects.Clear();
+            if (rootRangesBuffer != null)
+            {
+                rootRangesBuffer.Release();
+                rootRangesBuffer = null;
+            }
+            if (rootNeighborsBuffer != null)
+            {
+                rootNeighborsBuffer.Release();
+                rootNeighborsBuffer = null;
+            }
+            if (rootLookup != null)
+            {
+                Destroy(rootLookup);
+                rootLookup = null;
+            }
         }
 
-        sealed class Cell
+        readonly struct Cell
         {
             public readonly int site;
             public readonly List<Vector3> vertices;
@@ -448,37 +581,6 @@ namespace FinityDemo
             public bool Equals(IndexEdge other) => a == other.a && b == other.b;
             public override bool Equals(object obj) => obj is IndexEdge other && Equals(other);
             public override int GetHashCode() => unchecked(a * 397 ^ b);
-        }
-
-        readonly struct QuantizedEdge : IEquatable<QuantizedEdge>
-        {
-            readonly long ax, ay, az, bx, by, bz;
-            public QuantizedEdge(Vector3 a, Vector3 b)
-            {
-                long a0 = (long)Math.Round(a.x * EdgeKeyScale);
-                long a1 = (long)Math.Round(a.y * EdgeKeyScale);
-                long a2 = (long)Math.Round(a.z * EdgeKeyScale);
-                long b0 = (long)Math.Round(b.x * EdgeKeyScale);
-                long b1 = (long)Math.Round(b.y * EdgeKeyScale);
-                long b2 = (long)Math.Round(b.z * EdgeKeyScale);
-                bool reverse = a0 > b0 || (a0 == b0 && (a1 > b1 || (a1 == b1 && a2 > b2)));
-                ax = reverse ? b0 : a0; ay = reverse ? b1 : a1; az = reverse ? b2 : a2;
-                bx = reverse ? a0 : b0; by = reverse ? a1 : b1; bz = reverse ? a2 : b2;
-            }
-            public bool Equals(QuantizedEdge other) => ax == other.ax && ay == other.ay && az == other.az && bx == other.bx && by == other.by && bz == other.bz;
-            public override bool Equals(object obj) => obj is QuantizedEdge other && Equals(other);
-            public override int GetHashCode()
-            {
-                unchecked
-                {
-                    int hash = ax.GetHashCode();
-                    hash = hash * 397 ^ ay.GetHashCode();
-                    hash = hash * 397 ^ az.GetHashCode();
-                    hash = hash * 397 ^ bx.GetHashCode();
-                    hash = hash * 397 ^ by.GetHashCode();
-                    return hash * 397 ^ bz.GetHashCode();
-                }
-            }
         }
     }
 }
