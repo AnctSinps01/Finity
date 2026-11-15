@@ -16,8 +16,10 @@ float3 AdaptivePairPlane(float3 lines[6],uint a,uint b)
 {
     return a<b ? lines[AdaptivePair(a,b)] : -lines[AdaptivePair(b,a)];
 }
-float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,float3 dpdy)
+float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,float3 dpdy,
+    out uint leafIndex,out float2 leafLocal,out float2 leafDx,out float2 leafDy,out float2 leafChart)
 {
+    leafIndex=coarse; leafLocal=0; leafDx=0; leafDy=0; leafChart=0;
     if(_AdaptiveReady==0) return 1e20;
     float3 x=_CoarseFrames[coarse*3].xyz;
     float3 y=_CoarseFrames[coarse*3+1].xyz;
@@ -37,11 +39,12 @@ float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,
     [loop] for(uint level=0;level<(uint)_AdaptiveMaxLevels;level++)
     {
         AdaptiveNode node=_AdaptiveNodes[index];
-        if(node.state.z==0 || node.links.y==0) break;
         precise float2 relativeHi=baseQ-node.domain.xy;
         precise float2 relativeLo=cameraQ.zw-_DomainLow[index];
         float2 local=(relativeHi+(relativeLo+deltaQ))/node.domain.z;
         float2 dx=qdx/node.domain.z,dy=qdy/node.domain.z;
+        leafIndex=index; leafLocal=local; leafDx=dx; leafDy=dy; leafChart=q;
+        if(node.state.z==0 || node.links.y==0) break;
         float3 lines[6];
         #if defined(FINITY_REFERENCE_GENERATION)
             float2 polygon[ADAPTIVE_CAPACITY];

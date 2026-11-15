@@ -11,8 +11,8 @@ namespace FinityDemo
     public static class PlanetDetail
     {
         public const int PrecomputedLevels = 3;
-        public const int MaxLevels = 20;
-        public const int PolygonCapacity = 64;
+        public const int MaxLevels = 15;
+        public const int PolygonCapacity = 48;
         public const int ChildGroupBudget = 4096;
         public const int TargetVisibleCells = 1500;
         public const float AreaAllowance = 1.35f;
@@ -163,6 +163,12 @@ namespace FinityDemo
                 chartCameraData[i*2+1]=new Vector4((float)d,0,0,0);
             }
             chartCamera.SetData(chartCameraData);
+            material.SetVector("_PlanetCameraRight", new Vector3((float)rx,(float)ry,(float)rz));
+            material.SetVector("_PlanetCameraUp", new Vector3((float)ux,(float)uy,(float)uz));
+            material.SetVector("_PlanetCameraForward", new Vector3((float)fx,(float)fy,(float)fz));
+            material.SetVector("_PlanetCameraRightLo", new Vector3((float)(rx-(double)(float)rx),(float)(ry-(double)(float)ry),(float)(rz-(double)(float)rz)));
+            material.SetVector("_PlanetCameraUpLo", new Vector3((float)(ux-(double)(float)ux),(float)(uy-(double)(float)uy),(float)(uz-(double)(float)uz)));
+            material.SetVector("_PlanetCameraForwardLo", new Vector3((float)(fx-(double)(float)fx),(float)(fy-(double)(float)fy),(float)(fz-(double)(float)fz)));
             compute.SetFloat("_CameraAltitude", altitude);
             return true;
         }

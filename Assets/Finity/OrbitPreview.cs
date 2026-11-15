@@ -219,6 +219,7 @@ namespace FinityDemo
                 2f * proxyDistance * tanHalfFov, 1f);
 
             Shader.SetGlobalFloat("_PlanetAltitude", altitude);
+            Shader.SetGlobalFloat("_PlanetGridSpacing", 10f * PlanetRadius / 6371000f);
             Shader.SetGlobalFloat("_PlanetTanHalfFov", tanHalfFov);
             Shader.SetGlobalFloat("_PlanetAspect", viewCamera.aspect);
             Shader.SetGlobalVector("_PlanetCameraRight", new Vector3((float)rx, (float)ry, (float)rz));
@@ -227,7 +228,15 @@ namespace FinityDemo
             Shader.SetGlobalVector("_PlanetCameraForwardLo", new Vector3(
                 (float)(fx - (double)(float)fx), (float)(fy - (double)(float)fy),
                 (float)(fz - (double)(float)fz)));
-            if (sun != null) Shader.SetGlobalVector("_PlanetLightDirection", -sun.forward);
+            Shader.SetGlobalVector("_PlanetCameraRightLo", new Vector3(
+                (float)(rx - (double)(float)rx), (float)(ry - (double)(float)ry),
+                (float)(rz - (double)(float)rz)));
+            Shader.SetGlobalVector("_PlanetCameraUpLo", new Vector3(
+                (float)(ux - (double)(float)ux), (float)(uy - (double)(float)uy),
+                (float)(uz - (double)(float)uz)));
+            Shader.SetGlobalVector("_PlanetCameraForwardLo", new Vector3(
+                (float)(fx - (double)(float)fx), (float)(fy - (double)(float)fy),
+                (float)(fz - (double)(float)fz)));
         }
 
         void OnDestroy()

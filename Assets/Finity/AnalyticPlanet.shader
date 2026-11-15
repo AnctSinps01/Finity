@@ -23,9 +23,10 @@ Shader "Finity/AnalyticPlanet"
             sampler2D _RootLookup;
             float _PlanetRadius, _PlanetAltitude, _PlanetTanHalfFov, _PlanetAspect;
             float3 _PlanetCameraRight, _PlanetCameraUp, _PlanetCameraForward;
-            float3 _PlanetCameraForwardLo;
+            float3 _PlanetCameraRightLo, _PlanetCameraUpLo, _PlanetCameraForwardLo;
             float3 _PlanetLightDirection;
             float _RoadHalfWidthPixels;
+            float _PlanetGridSpacing; // 10m converted to planet-radius units
             int _RoadsReady;
 
             struct Attributes { float4 positionOS : POSITION; float2 uv : TEXCOORD0; };
@@ -95,10 +96,49 @@ Shader "Finity/AnalyticPlanet"
                 return pixels;
             }
 
-            float RoadCoverage(float3 basis, float3 offset, float3 dpdx, float3 dpdy)
+            float GridLinePixels(float coordinate,float2 gradient)
             {
+                float derivative=max(length(gradient),1e-8);
+                float phase=abs(frac(coordinate+0.5)-0.5);
+                float distancePixels=phase/derivative;
+                const float lineHalfWidthCycles=0.005; // 0.1m line width for a 10m pitch
+                float halfWidthPixels=lineHalfWidthCycles/derivative;
+                float resolved=1.0-smoothstep(max(0.0,halfWidthPixels-0.5),halfWidthPixels+0.5,distancePixels);
+                float averagedCoverage=2.0*lineHalfWidthCycles;
+                return lerp(resolved,averagedCoverage,smoothstep(0.5,1.5,derivative));
+            }
+
+            float CellGridCoverage(uint leafIndex,float2 local,float2 localDx,float2 localDy,float2 chart)
+            {
+                AdaptiveNode leaf=_AdaptiveNodes[leafIndex];
+                uint baseVertex=leafIndex*ADAPTIVE_CAPACITY;
+                float2 a=_AdaptiveVertices[baseVertex];
+                float2 b=_AdaptiveVertices[baseVertex+(leaf.state.w>1?1:0)];
+                float2 edge=b-a;
+                float edgeLength=max(length(edge),1e-12);
+                float2 along=edge/edgeLength;
+                float2 across=float2(-along.y,along.x);
+
+                // Gnomonic metric: convert each local chart axis to planet units
+                // at the current hit point. Curvature variation within a level-15
+                // cell is negligible, but chart off-axis distortion is included.
+                float q2=dot(chart,chart), metricBase=1.0+q2;
+                float alongMetric=_PlanetRadius*leaf.domain.z*sqrt(max(1e-20,metricBase-dot(chart,along)*dot(chart,along)))/metricBase;
+                float acrossMetric=_PlanetRadius*leaf.domain.z*sqrt(max(1e-20,metricBase-dot(chart,across)*dot(chart,across)))/metricBase;
+                float alongSpacing=_PlanetGridSpacing/max(alongMetric,1e-20);
+                float acrossSpacing=_PlanetGridSpacing/max(acrossMetric,1e-20);
+                float alongCoord=dot(local,along)/alongSpacing;
+                float acrossCoord=dot(local,across)/acrossSpacing;
+                float2 alongGradient=float2(dot(localDx,along),dot(localDy,along))/alongSpacing;
+                float2 acrossGradient=float2(dot(localDx,across),dot(localDy,across))/acrossSpacing;
+                return max(GridLinePixels(alongCoord,alongGradient),GridLinePixels(acrossCoord,acrossGradient));
+            }
+
+            float RoadCoverage(float3 basis, float3 offset, float3 dpdx, float3 dpdy,out float gridCoverage)
+            {
+                gridCoverage=0.0;
                 if (_RoadsReady == 0) return 0.0;
-                float3 direction = basis + offset;
+                float3 direction = basis - _PlanetCameraForwardLo + offset;
                 float2 lookupUv = float2(atan2(direction.z, direction.x) * 0.1591549431 + 0.5,
                     direction.y * 0.5 + 0.5);
                 int seed = (int)round(tex2Dlod(_RootLookup, float4(lookupUv, 0, 0)).r * 255.0);
@@ -138,9 +178,14 @@ Shader "Finity/AnalyticPlanet"
                     levelBase += levelCount;
                     levelCount *= 4;
                 }
-                nearestPixels = min(nearestPixels, AdaptiveBoundaryPixels((uint)parent, basis, offset, dpdx, dpdy));
-                float halfWidth = max(0.1, _RoadHalfWidthPixels);
-                return 1.0 - smoothstep(max(0.0, halfWidth - 0.5), halfWidth + 0.5, nearestPixels);
+                uint leafIndex;
+                float2 leafLocal,leafDx,leafDy,leafChart;
+                nearestPixels=min(nearestPixels,AdaptiveBoundaryPixels((uint)parent,basis,offset,dpdx,dpdy,
+                    leafIndex,leafLocal,leafDx,leafDy,leafChart));
+                float roads=1.0-smoothstep(max(0.0,_RoadHalfWidthPixels-0.5),_RoadHalfWidthPixels+0.5,nearestPixels);
+                float grid=CellGridCoverage(leafIndex,leafLocal,leafDx,leafDy,leafChart);
+                gridCoverage=grid*(1.0-roads);
+                return max(roads,grid);
             }
 
             FragmentOutput Frag(Varyings input)
@@ -155,16 +200,19 @@ Shader "Finity/AnalyticPlanet"
                 float distance = height * (2 * radius + height)
                     / max(cameraRadius * rayLocal.z + sqrt(max(0.0, discriminant)), 1e-20);
                 float3 basis = -_PlanetCameraForward;
-                float3 offset = (_PlanetCameraRight * (rayLocal.x * distance)
-                    + _PlanetCameraUp * (rayLocal.y * distance)
-                    + basis * (height - rayLocal.z * distance)) / radius;
+                float3 offset = ((_PlanetCameraRight + _PlanetCameraRightLo) * (rayLocal.x * distance)
+                    + (_PlanetCameraUp + _PlanetCameraUpLo) * (rayLocal.y * distance)
+                    + (basis - _PlanetCameraForwardLo) * (height - rayLocal.z * distance)) / radius;
                 float3 dpdx = ddx(offset);
                 float3 dpdy = ddy(offset);
                 if (discriminant < 0.0 || distance <= 0.0) discard;
-                float roads = RoadCoverage(basis, offset, dpdx, dpdy);
+                float gridCoverage;
+                float roads = RoadCoverage(basis, offset, dpdx, dpdy, gridCoverage);
                 float4 clipPosition = UnityWorldToClipPos((basis + offset) * radius);
                 FragmentOutput output;
-                output.color = roads < 0 ? half4(1, 0, 1, 1) : half4((1.0 - roads).xxx, 1.0);
+                float3 color = (1.0 - roads).xxx;
+                color = lerp(color,float3(0.08,0.36,0.72),saturate(gridCoverage));
+                output.color = half4(color,1.0);
                 output.depth = clipPosition.z / clipPosition.w;
                 #if !UNITY_REVERSED_Z
                     output.depth = (output.depth - UNITY_NEAR_CLIP_VALUE) / (1.0 - UNITY_NEAR_CLIP_VALUE);

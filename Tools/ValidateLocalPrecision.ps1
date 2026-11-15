@@ -10,9 +10,10 @@ foreach ($folder in @('Assets','Packages','ProjectSettings')) {
 }
 New-Item -ItemType Directory -Path "$destination/Assets/Editor" -Force | Out-Null
 Copy-Item "$PSScriptRoot/AdaptiveCellValidation/LocalPrecisionCheck.cs" "$destination/Assets/Editor/LocalPrecisionCheck.cs"
-$arguments = '-batchmode -force-d3d11 -projectPath "{0}" -executeMethod LocalPrecisionCheck.Run -logFile "{0}/Precision.log"' -f $destination
+$log = Join-Path $destination 'Precision.log'
+$arguments = '-batchmode -force-d3d11 -projectPath "{0}" -executeMethod LocalPrecisionCheck.Run -logFile "{1}"' -f $destination,$log
 $process = Start-Process $Unity -ArgumentList $arguments -Wait -PassThru
-if ($process.ExitCode -ne 0) { throw "Precision validation failed; see $destination/Precision.log" }
-if (-not (Select-String "$destination/Precision.log" -SimpleMatch '[LocalPrecision] OK' -Quiet)) { throw 'Missing completion marker' }
-Select-String "$destination/Precision.log" -SimpleMatch '[LocalPrecision]'
+if ($process.ExitCode -ne 0) { throw "Precision validation failed; see $log" }
+if (-not (Select-String -LiteralPath $log -SimpleMatch '[LocalPrecision] OK' -Quiet)) { throw "Missing completion marker; see $log" }
+Select-String -LiteralPath $log -SimpleMatch '[LocalPrecision]'
 Write-Host "Images: $destination/Review"

@@ -1,7 +1,7 @@
 #ifndef FINITY_ADAPTIVE_GEOMETRY_INCLUDED
 #define FINITY_ADAPTIVE_GEOMETRY_INCLUDED
 
-#define ADAPTIVE_CAPACITY 64
+#define ADAPTIVE_CAPACITY 48
 
 // Dekker split: avoid relying on mad being a fused operation on SM5.
 // Inputs here are bounded chart/frame values, safely away from overflow.

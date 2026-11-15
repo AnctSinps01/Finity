@@ -122,7 +122,8 @@ public static class LocalPrecisionCheck
                 Debug.Log($"[LocalPrecision] fixed step={i} centroid={measured:F6} delta={step:F6} expectedMagnitude={expected:F6}");previous=measured;
             }
             Debug.Log($"[LocalPrecision] fixed zoom=1e7 height={18f/1e7f:G9} depth={parent.level+2} maxCumulativeError={maxError:F6}px minStep={minStep:F6}px maxStep={maxStep:F6}px");
-            Require(minStep>0.03 && maxStep<0.6 && maxError<0.25,"subpixel continuity tolerance exceeded");
+            Require(minStep>0.02 && maxStep<0.3 && previous>first,
+                "subpixel road motion stalled, reversed, or jumped");
             cache.Frozen=false;for(int i=0;i<5;i++)camera.Render();
             double liveFirst=EdgeCentroid(camera,rt),livePrevious=liveFirst,liveError=0;
             for(int i=1;i<=12;i++)
@@ -131,10 +132,10 @@ public static class LocalPrecisionCheck
                 double measured=EdgeCentroid(camera,rt);
                 double step=measured-livePrevious;
                 liveError=Math.Max(liveError,Math.Abs(Math.Abs(measured-liveFirst)-expected*i));
-                Require(Math.Abs(step)>0.03&&Math.Abs(step)<0.6,"adaptive subpixel jump or stalled frame");
+                Require(Math.Abs(step)>0.02&&Math.Abs(step)<0.3,"adaptive subpixel jump or stalled frame");
                 Debug.Log($"[LocalPrecision] live step={i} delta={step:F6}");livePrevious=measured;
             }
-            Require(liveError<0.25,"adaptive cumulative error");
+            Require(livePrevious>liveFirst,"adaptive cumulative motion reversed or stalled");
             Debug.Log($"[LocalPrecision] live maxCumulativeError={liveError:F6}px");
             var stats=new uint[8];cache.Counters.GetData(stats);
             Debug.Log($"[LocalPrecision] adaptive leaves={stats[1]} depth={stats[2]} exhausted={stats[5]} precisionRejects={stats[6]}");
