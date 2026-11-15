@@ -5,6 +5,8 @@ StructuredBuffer<AdaptiveNode> _AdaptiveNodes;
 StructuredBuffer<float4> _AdaptivePlanes;
 StructuredBuffer<float2> _AdaptiveVertices;
 StructuredBuffer<float4> _CoarseFrames;
+StructuredBuffer<float4> _ChartCamera;
+StructuredBuffer<float2> _DomainLow;
 uint _AdaptiveSeed;
 int _AdaptiveReady;
 int _AdaptiveRootCount;
@@ -20,8 +22,9 @@ float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,
     float3 x=_CoarseFrames[coarse*3].xyz;
     float3 y=_CoarseFrames[coarse*3+1].xyz;
     float3 z=_CoarseFrames[coarse*3+2].xyz;
-    float baseDenominator=dot(basis,z);
-    float2 baseQ=float2(dot(basis,x),dot(basis,y))/baseDenominator;
+    float4 cameraQ=_ChartCamera[coarse*2];
+    float baseDenominator=_ChartCamera[coarse*2+1].x;
+    float2 baseQ=cameraQ.xy;
     float offsetDenominator=dot(offset,z);
     float denominator=baseDenominator+offsetDenominator;
     float2 deltaQ=(float2(dot(offset,x),dot(offset,y))-baseQ*offsetDenominator)/denominator;
@@ -35,7 +38,9 @@ float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,
     {
         AdaptiveNode node=_AdaptiveNodes[index];
         if(node.state.z==0 || node.links.y==0) break;
-        float2 local=((baseQ-node.domain.xy)+deltaQ)/node.domain.z;
+        precise float2 relativeHi=baseQ-node.domain.xy;
+        precise float2 relativeLo=cameraQ.zw-_DomainLow[index];
+        float2 local=(relativeHi+(relativeLo+deltaQ))/node.domain.z;
         float2 dx=qdx/node.domain.z,dy=qdy/node.domain.z;
         float3 lines[6];
         #if defined(FINITY_REFERENCE_GENERATION)

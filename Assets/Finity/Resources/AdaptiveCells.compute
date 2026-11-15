@@ -9,6 +9,9 @@ RWStructuredBuffer<float4> _Planes;
 StructuredBuffer<float4> _Frames;
 RWStructuredBuffer<int> _Counters;
 RWStructuredBuffer<uint> _FreeBlocks;
+RWStructuredBuffer<float2> _DomainLow;
+StructuredBuffer<float4> _ChartCamera;
+float _CameraAltitude;
 int _RootCount, _Capacity, _Level, _MaxLevels, _Seed;
 float3 _CameraPosition, _CameraRight, _CameraUp, _CameraForward;
 float4 _Projection; // tanHalfFov, aspect, width, height
@@ -36,8 +39,65 @@ float ClipSide(float3 v, uint side)
     float3 normal=float3(dot(_CameraPosition,_CameraRight),dot(_CameraPosition,_CameraUp),dot(_CameraPosition,_CameraForward));
     return dot(normal,v)+dot(_CameraPosition,_CameraPosition)-_Thresholds.z*_Thresholds.z;
 }
+float NearScreenArea(uint index,AdaptiveNode node)
+{
+    uint frame=node.links.w*3u;
+    float3 u=_Frames[frame].xyz,v=_Frames[frame+1].xyz;
+    float4 cameraQ=_ChartCamera[node.links.w*2u];
+    float d=_ChartCamera[node.links.w*2u+1u].x;
+    if(d<0.25) return 0;
+    float2 polygon[PROJECT_CAPACITY],scratch[PROJECT_CAPACITY];
+    int count=(int)node.state.w;
+    precise float2 originHi=node.domain.xy-cameraQ.xy;
+    precise float2 originLo=_DomainLow[index]-cameraQ.zw;
+    float tx=_CameraAltitude*_Projection.x*_Projection.y,ty=_CameraAltitude*_Projection.x;
+    [loop] for(int k=0;k<count;k++)
+    {
+        float2 p=_Vertices[index*ADAPTIVE_CAPACITY+k];
+        float2 q=originHi+(originLo+node.domain.z*p);
+        float denominator=max(0.01,1.0/d+dot(u,-_CameraForward)*q.x+dot(v,-_CameraForward)*q.y);
+        float3 tangent=(u*q.x+v*q.y)*(_Thresholds.z/denominator);
+        polygon[k]=float2(dot(tangent,_CameraRight),dot(tangent,_CameraUp));
+    }
+    [loop] for(uint side=0;side<4;side++)
+    {
+        if(count<3) return 0;
+        int outCount=0;
+        float2 previous=polygon[count-1];
+        float previousSide=side==0?previous.x+tx:side==1?tx-previous.x:side==2?previous.y+ty:ty-previous.y;
+        [loop] for(int k=0;k<count;k++)
+        {
+            float2 current=polygon[k];
+            float currentSide=side==0?current.x+tx:side==1?tx-current.x:side==2?current.y+ty:ty-current.y;
+            if((currentSide>=0)!=(previousSide>=0))
+            {
+                if(outCount>=PROJECT_CAPACITY) return _Projection.z*_Projection.w;
+                scratch[outCount++]=lerp(previous,current,previousSide/(previousSide-currentSide));
+            }
+            if(currentSide>=0)
+            {
+                if(outCount>=PROJECT_CAPACITY) return _Projection.z*_Projection.w;
+                scratch[outCount++]=current;
+            }
+            previous=current; previousSide=currentSide;
+        }
+        count=outCount;
+        [loop] for(int k=0;k<count;k++) polygon[k]=scratch[k];
+    }
+    if(count<3) return 0;
+    float area=0;
+    float2 previous=polygon[count-1]/float2(tx,ty);
+    [loop] for(int k=0;k<count;k++)
+    {
+        float2 current=polygon[k]/float2(tx,ty);
+        area+=previous.x*current.y-current.x*previous.y;
+        previous=current;
+    }
+    return abs(area)*0.125*_Projection.z*_Projection.w*1.05;
+}
 float ScreenArea(uint index,AdaptiveNode node)
 {
+    if(_CameraAltitude<_Thresholds.z*0.01) return NearScreenArea(index,node);
     uint frame=node.links.w*3u;
     float3 u=_Frames[frame].xyz,v=_Frames[frame+1].xyz,n=_Frames[frame+2].xyz;
     float3 center=normalize(n+node.domain.x*u+node.domain.y*v);
@@ -177,7 +237,17 @@ bool Split(uint index, inout AdaptiveNode node)
         float scale=max(hi.x-lo.x,hi.y-lo.y)*0.5;
         if(!(scale>1e-8)) { valid=false; break; }
         AdaptiveNode result=(AdaptiveNode)0;
-        result.domain=float4(node.domain.xy+node.domain.z*center,node.domain.z*scale,0);
+        precise float2 shift=node.domain.z*center;
+        precise float2 productError=float2(AdaptiveProductError(node.domain.z,center.x,shift.x),
+            AdaptiveProductError(node.domain.z,center.y,shift.y));
+        precise float2 sum=node.domain.xy+shift;
+        precise float2 virtualShift=sum-node.domain.xy;
+        precise float2 sumError=(node.domain.xy-(sum-virtualShift))+(shift-virtualShift);
+        precise float2 residual=_DomainLow[index]+(productError+sumError);
+        precise float2 origin=sum+residual;
+        precise float2 low=residual-(origin-sum);
+        result.domain=float4(origin,node.domain.z*scale,0);
+        _DomainLow[baseIndex+child]=low;
         result.links=uint4(index,0,node.links.z+1,node.links.w);
         result.state=uint4(1,0,0,(uint)count);
         result.path=AdaptiveChildPath(node.path,child);

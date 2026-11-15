@@ -11,8 +11,8 @@ namespace FinityDemo
     public static class PlanetDetail
     {
         public const int PrecomputedLevels = 3;
-        public const int MaxLevels = 15;
-        public const int PolygonCapacity = 48;
+        public const int MaxLevels = 20;
+        public const int PolygonCapacity = 64;
         public const int ChildGroupBudget = 4096;
         public const int TargetVisibleCells = 1500;
         public const float AreaAllowance = 1.35f;
@@ -44,6 +44,10 @@ namespace FinityDemo
         public bool Frozen;
 
         ComputeBuffer freeBlocks;
+        ComputeBuffer domainLow, chartCamera;
+        Vector4[] chartFrames, chartCameraData;
+        double lastRx = double.NaN, lastRy, lastRz, lastUx, lastUy, lastUz, lastFx, lastFy, lastFz;
+        float lastAltitude;
         ComputeShader compute;
         Material material;
         int resetKernel, evaluateKernel, pruneKernel;
@@ -104,6 +108,13 @@ namespace FinityDemo
             Vertices = new ComputeBuffer(vertices.Length, 8); Vertices.SetData(vertices);
             Planes = new ComputeBuffer(Capacity * 6, 16);
             Frames = new ComputeBuffer(frames.Length, 16); Frames.SetData(frames);
+            chartFrames = frames;
+            chartCameraData = new Vector4[RootCount * 2];
+            chartCamera = new ComputeBuffer(chartCameraData.Length, 16);
+            domainLow = new ComputeBuffer(Capacity, 8);
+            domainLow.SetData(new Vector2[Capacity]);
+            material.SetBuffer("_ChartCamera", chartCamera);
+            material.SetBuffer("_DomainLow", domainLow);
             Counters = new ComputeBuffer(8, 4);
             Counters.SetData(new uint[] { PlanetDetail.ChildGroupBudget, 0, 0, 0, 0, 0, 0, 0 });
             freeBlocks = new ComputeBuffer(PlanetDetail.ChildGroupBudget, 4);
@@ -116,6 +127,7 @@ namespace FinityDemo
                 compute.SetBuffer(kernel, "_Nodes", Nodes); compute.SetBuffer(kernel, "_Vertices", Vertices);
                 compute.SetBuffer(kernel, "_Planes", Planes); compute.SetBuffer(kernel, "_Frames", Frames);
                 compute.SetBuffer(kernel, "_Counters", Counters); compute.SetBuffer(kernel, "_FreeBlocks", freeBlocks);
+                compute.SetBuffer(kernel, "_ChartCamera", chartCamera); compute.SetBuffer(kernel, "_DomainLow", domainLow);
             }
             compute.SetInt("_RootCount", RootCount); compute.SetInt("_Capacity", Capacity);
             compute.SetInt("_Seed", seed);
@@ -128,17 +140,49 @@ namespace FinityDemo
 
         static double Dot(Vector3 a, Vector3 b) => (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z;
 
-        // Camera.onPreCull: compute dispatches and draw share the graphics queue.
-        // No async compute, no readback in the rendering dependency path.
+        bool UpdateChartCamera(Camera camera)
+        {
+            var t = camera.transform;
+            double rx=t.right.x, ry=t.right.y, rz=t.right.z, ux=t.up.x, uy=t.up.y, uz=t.up.z;
+            double fx=t.forward.x, fy=t.forward.y, fz=t.forward.z;
+            var controller = camera.GetComponent<OrbitPreviewController>();
+            if (controller != null) controller.GetFrame(out rx,out ry,out rz,out ux,out uy,out uz,out fx,out fy,out fz);
+            float altitude = controller != null ? controller.Altitude : camera.transform.position.magnitude - OrbitPreviewController.PlanetRadius;
+            bool changed = rx!=lastRx || ry!=lastRy || rz!=lastRz || ux!=lastUx || uy!=lastUy || uz!=lastUz
+                || fx!=lastFx || fy!=lastFy || fz!=lastFz || altitude!=lastAltitude;
+            if (!changed) return false;
+            lastRx=rx; lastRy=ry; lastRz=rz; lastUx=ux; lastUy=uy; lastUz=uz; lastFx=fx; lastFy=fy; lastFz=fz; lastAltitude=altitude;
+            for (int i=0;i<RootCount;i++)
+            {
+                Vector4 x=chartFrames[i*3], y=chartFrames[i*3+1], z=chartFrames[i*3+2];
+                double d=-(fx*z.x+fy*z.y+fz*z.z);
+                double safe = Math.Abs(d)>1e-15 ? d : (d>=0 ? 1e-15 : -1e-15);
+                double qx=-(fx*x.x+fy*x.y+fz*x.z)/safe, qy=-(fx*y.x+fy*y.y+fz*y.z)/safe;
+                float hx=(float)qx, hy=(float)qy;
+                chartCameraData[i*2]=new Vector4(hx,hy,(float)(qx-hx),(float)(qy-hy));
+                chartCameraData[i*2+1]=new Vector4((float)d,0,0,0);
+            }
+            chartCamera.SetData(chartCameraData);
+            compute.SetFloat("_CameraAltitude", altitude);
+            return true;
+        }
+
+        // Camera.onPreCull: projection upload precedes both scheduling and drawing.
         public void UpdateForCamera(Camera camera, float radius)
         {
-            if (disposed || Frozen || camera == null) return;
+            if (disposed || camera == null) return;
+            bool preciseViewChanged = UpdateChartCamera(camera);
+            if (Frozen)
+            {
+                if (preciseViewChanged) hasView = false;
+                return;
+            }
             MaxLevels = Mathf.Clamp(MaxLevels, PlanetDetail.PrecomputedLevels, PlanetDetail.MaxLevels);
             var t = camera.transform;
             float tan = Mathf.Tan(camera.fieldOfView * Mathf.Deg2Rad * 0.5f);
             var projection = new Vector4(tan, camera.aspect, camera.pixelWidth, camera.pixelHeight);
             var settings = new Vector4(MaxLevels, TargetCells, Allowance, radius);
-            if (!hasView || !lastPosition.Equals(t.position) || !lastRotation.Equals(t.rotation)
+            if (!hasView || preciseViewChanged || !lastPosition.Equals(t.position) || !lastRotation.Equals(t.rotation)
                 || !lastProjection.Equals(projection) || !lastSettings.Equals(settings))
             {
                 hasView = true; settleUpdates = 3;
@@ -188,7 +232,12 @@ namespace FinityDemo
             if (readbackPending && !pendingReadback.done) pendingReadback.WaitForCompletion();
             readbackPending = false;
             Nodes?.Release(); Vertices?.Release(); Planes?.Release(); Frames?.Release(); Counters?.Release(); freeBlocks?.Release();
-            if (compute != null) UnityEngine.Object.Destroy(compute);
+            chartCamera?.Release(); domainLow?.Release();
+            if (compute != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(compute);
+                else UnityEngine.Object.DestroyImmediate(compute);
+            }
         }
     }
 }

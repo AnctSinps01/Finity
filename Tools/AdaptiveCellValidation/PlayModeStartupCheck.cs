@@ -32,7 +32,7 @@ public static class PlayModeStartupCheck
         var gameView = EditorWindow.GetWindow(typeof(EditorWindow).Assembly.GetType("UnityEditor.GameView"));
         gameView.Show(); gameView.Focus();
         Emit("ENTER_PLAY requested; real Editor play loop, not manual Camera.Render");
-        EditorApplication.delayCall += () => EditorApplication.EnterPlaymode();
+        EditorApplication.isPlaying = true;
     }
     static void Emit(string text)
     {
@@ -94,9 +94,13 @@ public static class PlayModeStartupCheck
         int elapsed=lastFrame-readyFrame;
         if(elapsed>=10 && elapsed<90)
         {
-            float altitude=elapsed<45 ? 1f : 0.1f;
+            float altitude=elapsed<45 ? 1f : 18f/1e7f;
             controllerType.GetField("altitude",Flags).SetValue(controller,altitude);
-            controllerType.GetField("orbitRotation",Flags).SetValue(controller,Quaternion.Euler(20f,-55f+elapsed*0.01f,0));
+            if(elapsed<45)
+                controllerType.GetField("orbitRotation",Flags).SetValue(controller,Quaternion.Euler(20f,-55f+elapsed*0.01f,0));
+            else
+                controllerType.GetMethod("ApplyOrbitDrag",Flags).Invoke(controller,new object[]{new Vector2(0.125f,0.125f)});
+            if(elapsed==45)Emit("Testing 1e7 zoom with subpixel yaw/pitch drags");
             controllerType.GetMethod("UpdateCamera",Flags).Invoke(controller,null);
         }
         if(elapsed>=120)

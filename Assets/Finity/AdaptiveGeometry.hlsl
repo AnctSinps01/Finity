@@ -1,7 +1,18 @@
 #ifndef FINITY_ADAPTIVE_GEOMETRY_INCLUDED
 #define FINITY_ADAPTIVE_GEOMETRY_INCLUDED
 
-#define ADAPTIVE_CAPACITY 48
+#define ADAPTIVE_CAPACITY 64
+
+// Dekker split: avoid relying on mad being a fused operation on SM5.
+// Inputs here are bounded chart/frame values, safely away from overflow.
+float AdaptiveProductError(float a,float b,float product)
+{
+    precise float ca=4097.0*a, cb=4097.0*b;
+    precise float ah=ca-(ca-a), bh=cb-(cb-b);
+    precise float al=a-ah, bl=b-bh;
+    precise float error=((ah*bh-product)+ah*bl+al*bh)+al*bl;
+    return error;
+}
 
 struct AdaptiveNode
 {

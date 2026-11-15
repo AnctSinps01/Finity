@@ -23,6 +23,7 @@ Shader "Finity/AnalyticPlanet"
             sampler2D _RootLookup;
             float _PlanetRadius, _PlanetAltitude, _PlanetTanHalfFov, _PlanetAspect;
             float3 _PlanetCameraRight, _PlanetCameraUp, _PlanetCameraForward;
+            float3 _PlanetCameraForwardLo;
             float3 _PlanetLightDirection;
             float _RoadHalfWidthPixels;
             int _RoadsReady;
@@ -39,7 +40,24 @@ Shader "Finity/AnalyticPlanet"
                 return output;
             }
 
-            float StableDot(float3 basis, float3 offset, float3 v) { return dot(basis,v) + dot(offset,v); }
+            float2 SumWithError(float a,float b)
+            {
+                precise float s=a+b;
+                precise float v=s-a;
+                precise float e=(a-(s-v))+(b-v);
+                return float2(s,e);
+            }
+            float StableDot(float3 basis, float3 offset, float3 v)
+            {
+                precise float3 p=basis*v;
+                precise float3 e=float3(AdaptiveProductError(basis.x,v.x,p.x),
+                    AdaptiveProductError(basis.y,v.y,p.y),AdaptiveProductError(basis.z,v.z,p.z));
+                float2 xy=SumWithError(p.x,p.y);
+                float2 xyz=SumWithError(xy.x,p.z);
+                precise float low=(xy.y+xyz.y)+(e.x+e.y+e.z);
+                low+=dot(-_PlanetCameraForwardLo,v)+dot(offset,v);
+                return xyz.x+low;
+            }
 
             int WalkToNearestRoot(float3 basis, float3 offset, int seed)
             {
