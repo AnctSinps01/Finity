@@ -24,27 +24,159 @@ public static class GridRenderCheck
             var controller=camera.GetComponent(asm.GetType("FinityDemo.OrbitPreviewController"));Call(controller,"Awake");
             var network=GameObject.Find("Finity Orbit Preview").GetComponent(asm.GetType("FinityDemo.SphericalRoadNetwork"));
             Drain((IEnumerator)Call(network,"Start"));
-            controller.GetType().GetField("altitude",F).SetValue(controller,0.001f);Call(controller,"UpdateCamera");
+            var material=GameObject.Find("Planet Ray Proxy").GetComponent<Renderer>().sharedMaterial;
+            // Geometry/color classification is independent of the sun direction.
+            // LightingRenderCheck validates normal runtime illumination separately.
+            material.SetFloat("_PlanetAmbientLight",1f);material.SetColor("_PlanetSunColor",Color.black);
+            var bases=new[]{material.GetInt("_TransportSiteBase0"),material.GetInt("_TransportSiteBase1"),material.GetInt("_TransportSiteBase2")};
+            var expectedBases=new[]{0,256,1280};var tierCounts=new[]{256,1024,4096};
+            if(!System.Linq.Enumerable.SequenceEqual(bases,expectedBases))throw new Exception("Unexpected independent transport tier offsets");
+            var sitesBuffer=(ComputeBuffer)network.GetType().GetField("siteBuffer",F).GetValue(network);
+            var rangesBuffer=(ComputeBuffer)network.GetType().GetField("rootRangesBuffer",F).GetValue(network);
+            var neighborsBuffer=(ComputeBuffer)network.GetType().GetField("rootNeighborsBuffer",F).GetValue(network);
+            var sites=new Vector4[sitesBuffer.count];var ranges=new Vector2Int[rangesBuffer.count];var neighbors=new int[neighborsBuffer.count];
+            sitesBuffer.GetData(sites);rangesBuffer.GetData(ranges);neighborsBuffer.GetData(neighbors);
+            for(int tier=0;tier<3;tier++)
+            {
+                int first=bases[tier],end=first+tierCounts[tier];
+                for(int site=first;site<end;site++)
+                {
+                    Vector2Int range=ranges[site];
+                    for(int j=0;j<range.y;j++)if(neighbors[range.x+j]<first||neighbors[range.x+j]>=end)
+                        throw new Exception($"Transport tier {tier+1} adjacency escapes its independent site set");
+                }
+            }
+            if(Vector3.Distance(sites[bases[0]],sites[bases[1]])<1e-4f
+                ||Vector3.Distance(sites[bases[1]],sites[bases[2]])<1e-4f)
+                throw new Exception("Independent transport tiers unexpectedly reused their first site");
+            var edgeBuffer=(ComputeBuffer)network.GetType().GetField("transportEdgeBuffer",F).GetValue(network);
+            var edgeEndpoints=new Vector4[edgeBuffer.count];edgeBuffer.GetData(edgeEndpoints);
+            int finiteTransportArcs=0;
+            for(int tier=0;tier<3;tier++)
+            {
+                int first=bases[tier],end=first+tierCounts[tier];
+                for(int site=first;site<end;site++)
+                {
+                    Vector2Int range=ranges[site];
+                    for(int j=0;j<range.y;j++)
+                    {
+                        int neighbor=neighbors[range.x+j],edgeIndex=range.x+j;
+                        Vector3 a=(Vector3)edgeEndpoints[edgeIndex*2],b=(Vector3)edgeEndpoints[edgeIndex*2+1];
+                        if(Mathf.Abs(a.magnitude-1f)>0.002f||Mathf.Abs(b.magnitude-1f)>0.002f)
+                            throw new Exception($"Transport tier {tier+1} edge has invalid spherical endpoint");
+                        Vector3 delta=(Vector3)sites[site]-(Vector3)sites[neighbor];
+                        if(Mathf.Abs(Vector3.Dot(a,delta))>0.002f||Mathf.Abs(Vector3.Dot(b,delta))>0.002f)
+                            throw new Exception($"Transport tier {tier+1} endpoint misses its great-circle bisector");
+                        if(site<neighbor)finiteTransportArcs++;
+                    }
+                }
+            }
+            Debug.Log($"[LayeredRoadCheck] finiteTransportArcs={finiteTransportArcs} endpointGeometry=OK");
             var rt=new RenderTexture(768,768,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);rt.Create();camera.targetTexture=rt;camera.aspect=1;
-            for(int i=0;i<5;i++)camera.Render();
             var previous=RenderTexture.active;
-            RenderTexture.active=rt;
-            var tex=new Texture2D(768,768,TextureFormat.RGBA32,false,true);tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
-            System.IO.Directory.CreateDirectory("Review");System.IO.File.WriteAllBytes("Review/grid-10m.png",tex.EncodeToPNG());
-            var pixels=tex.GetPixels32();int grid=0,roads=0;
-            foreach(var p in pixels){if(p.b>p.r+20&&p.b>p.g+20)grid++;if(p.r<40&&p.g<40&&p.b<40)roads++;}
-            Debug.Log($"[GridRenderCheck] altitude=0.001 spacing={10f*10f/6371000f:G9} gridPixels={grid} roadPixels={roads}");
-            if(grid<100||roads<100)throw new Exception("Expected grid or roads are missing");
-            var cache=GameObject.Find("Finity Orbit Preview").GetComponent(asm.GetType("FinityDemo.SphericalRoadNetwork")).GetType().GetField("adaptiveCache",F).GetValue(network);
+            var tex=new Texture2D(768,768,TextureFormat.RGBA32,false,true);
+            int blueNear=0,whiteNear=0,redFar=0,grayFar=0;
+            foreach(float altitudeMeters in new[]{50f,200000f})
+            {
+                float altitudeWorld=altitudeMeters*(float)(10.0/6371000.0);
+                controller.GetType().GetField("altitude",F).SetValue(controller,altitudeWorld);Call(controller,"UpdateCamera");
+                for(int i=0;i<5;i++)camera.Render();
+                RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
+                var pixels=tex.GetPixels32();int blue=0,white=0,gray=0,red=0;
+                foreach(var p in pixels)
+                {
+                    if(p.b>p.r+30&&p.b>p.g+30)blue++;
+                    if(p.r>248&&p.g>248&&p.b>248)white++;
+                    if(Math.Abs(p.r-p.g)<12&&Math.Abs(p.g-p.b)<18&&p.r>100&&p.r<245)gray++;
+                    if(p.r>235&&p.g<220&&p.b<220)red++;
+                }
+                Debug.Log($"[LayeredRoadCheck] altitude={altitudeMeters:G}m blueTiles={blue} whiteGaps={white} grayGround={gray} redTransport={red}");
+                if(altitudeMeters<100){blueNear=blue;whiteNear=white;}else{redFar=red;grayFar=gray;}
+                System.IO.Directory.CreateDirectory("Review");
+                System.IO.File.WriteAllBytes($"Review/layers-{altitudeMeters:G}m.png",tex.EncodeToPNG());
+            }
+            if(blueNear<100||whiteNear<100)throw new Exception("Final blue tiles or pure-white gaps were not visible at near altitude");
+            if(redFar<1&&grayFar<1)throw new Exception("No fixed-width road surface was detected at elevated test altitude");
+            var cache=network.GetType().GetField("adaptiveCache",F).GetValue(network);
             var counter=(ComputeBuffer)cache.GetType().GetProperty("Counters").GetValue(cache);var stats=new uint[8];counter.GetData(stats);
-            Debug.Log($"[GridRenderCheck] leaves={stats[1]} depth={stats[2]} budgetRejects={stats[5]} precisionRejects={stats[6]} OK");
+            Debug.Log($"[LayeredRoadCheck] leaves={stats[1]} depth={stats[2]} budgetRejects={stats[5]} precisionRejects={stats[6]}");
+            material.SetInt("_AuditCellContainment",1);
+            material.SetInt("_AuditApproximateLookup",1);
+            for(int i=0;i<3;i++)camera.Render();
+            RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();int approximateInvalid=0;
+            foreach(var p in tex.GetPixels32())if(p.r>230&&p.g<30&&p.b>230)approximateInvalid++;
+            Debug.Log($"[LayeredRoadCheck] OLD approximate lookup escapedLeafPixels={approximateInvalid}");
+            if(approximateInvalid==0)throw new Exception("Old lookup regression fixture did not expose incorrect ownership");
+            material.SetInt("_AuditApproximateLookup",0);
+            foreach(var rotation in new[]{Quaternion.Euler(20,-55,0),Quaternion.Euler(65,20,0),Quaternion.Euler(-40,130,0),Quaternion.Euler(89,125,10)})
+            {
+                controller.GetType().GetField("orbitRotation",F).SetValue(controller,rotation);Call(controller,"UpdateCamera");
+                for(int i=0;i<4;i++)camera.Render();
+                RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();int invalid=0;
+                foreach(var p in tex.GetPixels32())if(p.r>230&&p.g<30&&p.b>230)invalid++;
+                Debug.Log($"[LayeredRoadCheck] containment orientation={rotation.eulerAngles} invalidPixels={invalid}");
+                if(invalid!=0)throw new Exception("Pixel query escaped its selected leaf polygon");
+            }
+            material.SetInt("_AuditCellContainment",0);
+            controller.GetType().GetField("altitude",F).SetValue(controller,2f);Call(controller,"UpdateCamera");
+            for(int tier=0;tier<3;tier++)
+            {
+                material.SetInt("_TransportTierMask",1<<tier);int redTotal=0;
+                foreach(var rotation in new[]{Quaternion.Euler(20,-55,0),Quaternion.Euler(-40,130,0)})
+                {
+                    controller.GetType().GetField("orbitRotation",F).SetValue(controller,rotation);Call(controller,"UpdateCamera");camera.Render();
+                    RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
+                    foreach(var p in tex.GetPixels32())if(p.r>235&&p.g<220&&p.b<220)redTotal++;
+                }
+                Debug.Log($"[LayeredRoadCheck] transportTier={tier+1} sites={tierCounts[tier]} isolatedRedPixels={redTotal}");
+                if(redTotal==0)throw new Exception("An isolated transport tier produced no visible roads");
+            }
+            material.SetInt("_TransportTierMask",7);
+            var metric=AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Editor/RoadMetricAudit.compute");
+            if(metric==null)throw new Exception("RoadMetricAudit.compute missing from validation project");
+            using(var results=new ComputeBuffer(7,4))
+            {
+                metric.SetFloat("_EarthRadiusMeters",6371000f);metric.SetBuffer(0,"_Results",results);metric.Dispatch(0,1,1,1);
+                var values=new float[7];results.GetData(values);
+                foreach(int id in new[]{0,1,2,5,6})if(Math.Abs(values[id]-2.5f)>0.0001f)throw new Exception("Road width differs across side, endpoint order, or chart rotation");
+                if(values[3]<1e19f||values[4]<1e19f)throw new Exception("Round end cap is still generated beyond segment endpoints");
+                Debug.Log("[RoadSeamCheck] GPU bothSides=2.5m reversedEndpoints=2.5m rotatedChart=2.5m beyondEndpoints=absent");
+            }
+            var nodeBuffer=(ComputeBuffer)cache.GetType().GetProperty("Nodes").GetValue(cache);
+            var frameBuffer=(ComputeBuffer)cache.GetType().GetProperty("Frames").GetValue(cache);
+            var vertexBuffer=(ComputeBuffer)cache.GetType().GetProperty("Vertices").GetValue(cache);
+            var rootNode=new FinityDemo.AdaptiveCellNode[1];nodeBuffer.GetData(rootNode,0,0,1);
+            var frame=new Vector4[3];frameBuffer.GetData(frame,0,0,3);
+            var polygon=new Vector2[FinityDemo.PlanetDetail.PolygonCapacity];vertexBuffer.GetData(polygon,0,0,polygon.Length);
+            int chosen=0;float longest=0;
+            for(int k=0;k<rootNode[0].count;k++){float length=(polygon[k]-polygon[(k+1)%(int)rootNode[0].count]).sqrMagnitude;if(length>longest){longest=length;chosen=k;}}
+            Vector2 qa=(Vector2)rootNode[0].domain+rootNode[0].domain.z*polygon[chosen];
+            Vector2 qb=(Vector2)rootNode[0].domain+rootNode[0].domain.z*polygon[(chosen+1)%(int)rootNode[0].count];
+            Vector3 va=((Vector3)frame[2]+qa.x*(Vector3)frame[0]+qa.y*(Vector3)frame[1]).normalized;
+            Vector3 vb=((Vector3)frame[2]+qb.x*(Vector3)frame[0]+qb.y*(Vector3)frame[1]).normalized;
+            Vector3 center=(va+vb).normalized,tangent=(vb-va).normalized;
+            controller.GetType().GetField("orbitRotation",F).SetValue(controller,Quaternion.LookRotation(-center,tangent));
+            controller.GetType().GetField("altitude",F).SetValue(controller,150f*10f/6371000f);Call(controller,"UpdateCamera");
+            material.SetInt("_TransportTierMask",0);
+            for(int i=0;i<5;i++)camera.Render();
+            RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
+            var seamPixels=tex.GetPixels32();int seamGray=0;
+            double pixelsPerMeter=768/(300*Math.Tan(Math.PI/6));
+            foreach(float meters in new[]{-20f,0f,20f})
+            {
+                int px=384+(int)Math.Round(meters*pixelsPerMeter);
+                var p=seamPixels[384*768+px];
+                if(p.r>160&&p.r<220&&Math.Abs(p.r-p.g)<12&&Math.Abs(p.g-p.b)<12)seamGray++;
+            }
+            System.IO.File.WriteAllBytes("Review/coarse-shared-edge.png",tex.EncodeToPNG());
+            if(seamGray!=3)throw new Exception($"Ground partition seam has mismatched sides: graySamples={seamGray}/3");
+            Debug.Log("[RoadSeamCheck] actualCoarseBoundary grayAtMinus20m=YES center=YES plus20m=YES");
+            material.SetInt("_TransportTierMask",7);
             if(unityError)throw new Exception("Unity reported a rendering error");
-            UnityEngine.Object.DestroyImmediate(tex);
-            camera.targetTexture=null;RenderTexture.active=previous;rt.Release();
+            UnityEngine.Object.DestroyImmediate(tex);camera.targetTexture=null;RenderTexture.active=previous;rt.Release();
             cache.GetType().GetMethod("Dispose").Invoke(cache,null);
             if(unityError)throw new Exception("Unity reported a cleanup error");
-            Debug.Log("[GridRenderCheck] OK");
-            EditorApplication.Exit(0);
+            Debug.Log("[LayeredRoadCheck] OK");EditorApplication.Exit(0);
         }
         catch(Exception e){Debug.LogException(e);EditorApplication.Exit(1);}
     }

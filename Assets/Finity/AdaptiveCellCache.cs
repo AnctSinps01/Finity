@@ -10,13 +10,22 @@ namespace FinityDemo
     // transport prefix should use this value rather than another independent knob.
     public static class PlanetDetail
     {
-        public const int PrecomputedLevels = 3;
+        public const int NonPartitioningTransportLayers = 3;
+        public const int PartitionPrecomputedLevels = 3;
+        public const int PrecomputedLevels = PartitionPrecomputedLevels;
         public const int MaxLevels = 15;
         public const int PolygonCapacity = 48;
         public const int ChildGroupBudget = 4096;
         public const int TargetVisibleCells = 1500;
         public const float AreaAllowance = 1.35f;
         public const float MergeRatio = 0.55f;
+        public const double EarthRadiusMeters = 6371000.0;
+        public const float TransportRoadAlpha = 0.45f;
+        public static readonly float[] TransportRoadWidthsMeters = { 300f, 200f, 100f };
+        public static readonly float[] TransportRoadHeightsMeters = { 300f, 200f, 100f };
+        public static readonly float[] GroundRoadWidthsMeters = { 60f, 55f, 50f, 45f, 40f, 35f, 30f, 25f, 20f, 15f, 10f, 5f };
+        public const float FinalTileSizeMeters = 9.5f;
+        public const float FinalGapWidthMeters = 0.5f;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -33,6 +42,7 @@ namespace FinityDemo
         public ComputeBuffer Nodes { get; private set; }
         public ComputeBuffer Vertices { get; private set; }
         public ComputeBuffer Planes { get; private set; }
+        public ComputeBuffer RoadEdges { get; private set; }
         public ComputeBuffer Frames { get; private set; }
         public ComputeBuffer Counters { get; private set; }
         public int RootCount { get; private set; }
@@ -107,6 +117,7 @@ namespace FinityDemo
             Nodes = new ComputeBuffer(Capacity, 64); Nodes.SetData(nodes);
             Vertices = new ComputeBuffer(vertices.Length, 8); Vertices.SetData(vertices);
             Planes = new ComputeBuffer(Capacity * 6, 16);
+            RoadEdges = new ComputeBuffer(Capacity * 6, 16);
             Frames = new ComputeBuffer(frames.Length, 16); Frames.SetData(frames);
             chartFrames = frames;
             chartCameraData = new Vector4[RootCount * 2];
@@ -125,13 +136,14 @@ namespace FinityDemo
             foreach (int kernel in new[] { resetKernel, evaluateKernel, pruneKernel })
             {
                 compute.SetBuffer(kernel, "_Nodes", Nodes); compute.SetBuffer(kernel, "_Vertices", Vertices);
-                compute.SetBuffer(kernel, "_Planes", Planes); compute.SetBuffer(kernel, "_Frames", Frames);
+                compute.SetBuffer(kernel, "_Planes", Planes); compute.SetBuffer(kernel, "_RoadEdges", RoadEdges); compute.SetBuffer(kernel, "_Frames", Frames);
                 compute.SetBuffer(kernel, "_Counters", Counters); compute.SetBuffer(kernel, "_FreeBlocks", freeBlocks);
                 compute.SetBuffer(kernel, "_ChartCamera", chartCamera); compute.SetBuffer(kernel, "_DomainLow", domainLow);
             }
             compute.SetInt("_RootCount", RootCount); compute.SetInt("_Capacity", Capacity);
             compute.SetInt("_Seed", seed);
             material.SetBuffer("_AdaptiveNodes", Nodes); material.SetBuffer("_AdaptivePlanes", Planes);
+            material.SetBuffer("_AdaptiveRoadEdges", RoadEdges);
             material.SetBuffer("_AdaptiveVertices", Vertices); material.SetBuffer("_CoarseFrames", Frames);
             material.SetInt("_AdaptiveRootCount", RootCount);
             material.SetInt("_AdaptiveMaxLevels", PlanetDetail.MaxLevels);
@@ -237,7 +249,7 @@ namespace FinityDemo
             if (material != null) material.SetInt("_AdaptiveReady", 0);
             if (readbackPending && !pendingReadback.done) pendingReadback.WaitForCompletion();
             readbackPending = false;
-            Nodes?.Release(); Vertices?.Release(); Planes?.Release(); Frames?.Release(); Counters?.Release(); freeBlocks?.Release();
+            Nodes?.Release(); Vertices?.Release(); Planes?.Release(); RoadEdges?.Release(); Frames?.Release(); Counters?.Release(); freeBlocks?.Release();
             chartCamera?.Release(); domainLow?.Release();
             if (compute != null)
             {

@@ -86,7 +86,7 @@ public static class PlayModeStartupCheck
         var networkType=assembly.GetType("FinityDemo.SphericalRoadNetwork");
         string status=(string)networkType.GetProperty("Status",BindingFlags.Public|BindingFlags.Static).GetValue(null);
         if(status!=lastStatus) { Emit("frame="+lastFrame+" status="+status);lastStatus=status; }
-        if(readyFrame<0 && (status.StartsWith("GPU cells")||status=="GPU adaptive cells ready"))readyFrame=lastFrame;
+        if(readyFrame<0 && (status.StartsWith("GPU cells")||status=="GPU adaptive cells ready"||status=="Independent transport layers + ground cells ready"))readyFrame=lastFrame;
         if(readyFrame<0)return;
         var cameraObject=GameObject.Find("Orbit Camera");
         var controllerType=assembly.GetType("FinityDemo.OrbitPreviewController");

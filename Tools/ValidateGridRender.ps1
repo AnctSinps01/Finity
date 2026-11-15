@@ -10,10 +10,11 @@ foreach ($folder in @('Assets','Packages','ProjectSettings')) {
 }
 New-Item -ItemType Directory -Path "$destination/Assets/Editor" -Force | Out-Null
 Copy-Item "$PSScriptRoot/AdaptiveCellValidation/GridRenderCheck.cs" "$destination/Assets/Editor/GridRenderCheck.cs"
+Copy-Item "$PSScriptRoot/AdaptiveCellValidation/RoadMetricAudit.compute" "$destination/Assets/Editor/RoadMetricAudit.compute"
 $log = Join-Path $destination 'Grid.log'
 $arguments = '-batchmode -force-d3d11 -projectPath "{0}" -executeMethod GridRenderCheck.Run -logFile "{1}"' -f $destination,$log
 $process = Start-Process $Unity -ArgumentList $arguments -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw "Grid render validation failed; see $log" }
-if (-not (Select-String -LiteralPath $log -SimpleMatch '[GridRenderCheck] OK' -Quiet)) { throw "Missing completion marker; see $log" }
-Select-String -LiteralPath $log -SimpleMatch '[GridRenderCheck]'
-Write-Host "Screenshot: $(Join-Path $destination 'Review/grid-10m.png')"
+if (-not ((Get-Content -LiteralPath $log -Raw).Contains('[LayeredRoadCheck] OK'))) { throw "Missing completion marker; see $log" }
+Select-String -LiteralPath $log -SimpleMatch '[LayeredRoadCheck]'
+Write-Host "Screenshots: $(Join-Path $destination 'Review/layers-50m.png') and $(Join-Path $destination 'Review/layers-200000m.png')"

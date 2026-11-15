@@ -30,7 +30,7 @@ namespace FinityDemo
             camera.farClipPlane = 1000000f;
             camera.fieldOfView = 60f;
             camera.clearFlags = CameraClearFlags.SolidColor;
-            camera.backgroundColor = Color.white;
+            camera.backgroundColor = Color.black;
 
             var proxy = GameObject.CreatePrimitive(PrimitiveType.Quad);
             proxy.name = "Planet Ray Proxy";
@@ -62,6 +62,7 @@ namespace FinityDemo
         public const float PlanetRadius = 10f;
         public static OrbitPreviewController Instance { get; private set; }
         public float Altitude => altitude;
+        public double AltitudeMeters => altitude * (PlanetDetail.EarthRadiusMeters / PlanetRadius);
 
         const float MinAltitude = 18f / 1e7f;
         const float MaxAltitude = 1e17f;
@@ -219,7 +220,7 @@ namespace FinityDemo
                 2f * proxyDistance * tanHalfFov, 1f);
 
             Shader.SetGlobalFloat("_PlanetAltitude", altitude);
-            Shader.SetGlobalFloat("_PlanetGridSpacing", 10f * PlanetRadius / 6371000f);
+            Shader.SetGlobalFloat("_PlanetAltitudeMeters", altitude * (float)(PlanetDetail.EarthRadiusMeters / PlanetRadius));
             Shader.SetGlobalFloat("_PlanetTanHalfFov", tanHalfFov);
             Shader.SetGlobalFloat("_PlanetAspect", viewCamera.aspect);
             Shader.SetGlobalVector("_PlanetCameraRight", new Vector3((float)rx, (float)ry, (float)rz));
@@ -237,6 +238,14 @@ namespace FinityDemo
             Shader.SetGlobalVector("_PlanetCameraForwardLo", new Vector3(
                 (float)(fx - (double)(float)fx), (float)(fy - (double)(float)fy),
                 (float)(fz - (double)(float)fz)));
+            if (sun != null)
+            {
+                var light = sun.GetComponent<Light>();
+                Shader.SetGlobalVector("_PlanetLightDirection", -sun.forward);
+                Color direct = light != null && light.enabled ? light.color * light.intensity : Color.black;
+                Shader.SetGlobalColor("_PlanetSunColor", direct);
+            }
+            Shader.SetGlobalFloat("_PlanetAmbientLight", 0.08f);
         }
 
         void OnDestroy()
@@ -248,7 +257,7 @@ namespace FinityDemo
         {
             GUILayout.BeginArea(new Rect(12f, 12f, 380f, 76f), GUI.skin.box);
             GUILayout.Label("Finity | Spherical orbit preview");
-            GUILayout.Label($"Altitude: {altitude:F2} units | Left-drag: orbit | Wheel: exponential zoom");
+            GUILayout.Label($"Altitude: {AltitudeMeters:N1} m | Left-drag: orbit | Wheel: exponential zoom");
             GUILayout.Label(SphericalRoadNetwork.Status);
             GUILayout.EndArea();
         }

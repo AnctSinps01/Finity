@@ -9,11 +9,12 @@ namespace FinityDemo
     {
         const int RootSiteCount = 256;
         const int LevelCount = PlanetDetail.MaxLevels;
-        const int PrecomputedLevelCount = PlanetDetail.PrecomputedLevels;
-        const int CoarseLeafCount = RootSiteCount << (2 * (PrecomputedLevelCount - 1));
-        const int CoarseSiteCount = RootSiteCount * ((1 << (2 * PrecomputedLevelCount)) - 1) / 3;
+        const int PartitionPrecomputedLevelCount = PlanetDetail.PartitionPrecomputedLevels;
+        const int TransportLayerCount = PlanetDetail.NonPartitioningTransportLayers;
+        const int CoarseLeafCount = RootSiteCount << (2 * (PartitionPrecomputedLevelCount - 1));
+        const int CoarseSiteCount = RootSiteCount * ((1 << (2 * PartitionPrecomputedLevelCount)) - 1) / 3;
         const int LocalPolygonCapacity = PlanetDetail.PolygonCapacity;
-        const int LocalSeed = 20261114;
+        const int PartitionSeed = 20261115;
         const int ChildrenPerCell = 4;
         const int RootLookupWidth = 512;
         const int RootLookupHeight = 256;
@@ -21,8 +22,14 @@ namespace FinityDemo
         const int ParentsPerFrame = 128;
         const float VisibleFaceEpsilon = 1e-10f;
 
-        readonly List<Vector3> rootSites = new List<Vector3>(RootSiteCount);
+        readonly List<Vector3> rootSites = new List<Vector3>(4096);
         readonly List<Vector4> hierarchicalSites = new List<Vector4>(CoarseSiteCount);
+        readonly List<Vector4> transportSites = new List<Vector4>(5376);
+        readonly List<Vector2Int> transportRanges = new List<Vector2Int>(5376);
+        readonly List<int> transportNeighbors = new List<int>();
+        readonly List<Vector4> transportEdgeEndpoints = new List<Vector4>();
+        readonly int[] transportSiteBases = new int[3];
+        readonly Texture2D[] transportLookups = new Texture2D[3];
         readonly List<Vector2Int> coarseCellRanges = new List<Vector2Int>(CoarseLeafCount);
         readonly List<Vector4> coarseCellVertices = new List<Vector4>();
         readonly List<Face> hullFaces = new List<Face>();
@@ -32,9 +39,12 @@ namespace FinityDemo
         Vector3 hullInterior;
         Material planetMaterial;
         Texture2D rootLookup;
+        Texture2D partitionLookup;
         ComputeBuffer siteBuffer;
         ComputeBuffer rootRangesBuffer;
         ComputeBuffer rootNeighborsBuffer;
+        ComputeBuffer transportEdgeBuffer;
+        ComputeBuffer partitionSitesBuffer, partitionRootRangesBuffer, partitionRootNeighborsBuffer;
         ComputeBuffer coarseRangesBuffer;
         ComputeBuffer coarseVerticesBuffer;
 
@@ -59,76 +69,106 @@ namespace FinityDemo
                 yield break;
             }
             planetMaterial = proxy.sharedMaterial;
+            if (PlanetDetail.TransportRoadWidthsMeters.Length != PlanetDetail.NonPartitioningTransportLayers
+                || PlanetDetail.TransportRoadHeightsMeters.Length != PlanetDetail.NonPartitioningTransportLayers
+                || PlanetDetail.GroundRoadWidthsMeters.Length != LevelCount - PlanetDetail.NonPartitioningTransportLayers)
+                throw new InvalidOperationException("Road width/elevation tables must match their configured layer counts");
 
-            Status = "Generating root sites";
-            GenerateRootSites();
-            BuildConvexHull();
-            BuildRootAdjacency();
-            ValidateRootAdjacency();
-            List<Cell> cells = BuildRootVoronoiCells();
-            if (cells.Count != RootSiteCount || hullFaces.Count != 2 * RootSiteCount - 4)
+            if (PlanetDetail.NonPartitioningTransportLayers > transportLookups.Length)
+                throw new InvalidOperationException("Transport layer count exceeds independent lookup capacity");
+            Status = "Generating independent transport tiers";
+            for (int tier = 0; tier < TransportLayerCount; tier++)
             {
-                Status = "Root cell generation failed";
-                Debug.LogError($"[SphericalRoadNetwork] Invalid root tessellation: sites={rootSites.Count}, cells={cells.Count}, hullFaces={hullFaces.Count}.");
-                yield break;
+                int tierSiteCount = RootSiteCount << (tier * 2);
+                rootSites.Clear(); hierarchicalSites.Clear(); hullFaces.Clear();
+                rootNeighborRanges.Clear(); rootNeighbors.Clear();
+                randomState = 0xD1B54A32D192ED03UL ^ ((ulong)(tier + 1) * 0x9E3779B97F4A7C15UL);
+                GenerateRootSites(tierSiteCount);
+                BuildConvexHull();
+                BuildRootAdjacency();
+                ValidateRootAdjacency();
+                if (hullFaces.Count != 2 * tierSiteCount - 4)
+                    throw new InvalidOperationException($"Transport tier {tier + 1} hull is not closed");
+                Status = $"Building transport tier {tier + 1}/{TransportLayerCount} lookup";
+                yield return BuildRootLookup();
+                AppendTransportTier(tier);
+                transportLookups[tier] = rootLookup;
+                rootLookup = null;
             }
 
-            Status = "Building local root-site lookup";
-            yield return BuildRootLookup();
-
-            for (int level = 0; level < PrecomputedLevelCount - 1; level++)
-            {
-                Status = $"Subdividing cells for level {level + 2}/{LevelCount}";
-                var children = new List<Cell>(cells.Count * ChildrenPerCell);
-                for (int i = 0; i < cells.Count; i++)
-                {
-                    Cell[] childCells = SubdivideCell(cells[i]);
-                    children.AddRange(childCells);
-                    if ((i + 1) % ParentsPerFrame == 0)
-                    {
-                        Status = $"Subdividing level {level + 2}/{LevelCount}: {i + 1:N0}/{cells.Count:N0} parents";
-                        yield return null;
-                    }
-                }
-
-                if (children.Count != cells.Count * ChildrenPerCell)
-                {
-                    Status = "Cell subdivision failed";
-                    Debug.LogError($"[SphericalRoadNetwork] subdivision produced {children.Count} cells from {cells.Count} parents; expected {cells.Count * ChildrenPerCell}.");
-                    yield break;
-                }
-                cells = children;
-            }
-
-            if (hierarchicalSites.Count != CoarseSiteCount)
-                throw new InvalidOperationException($"Expected {CoarseSiteCount} coarse sites, got {hierarchicalSites.Count}.");
-            BuildCoarsePolygons(cells);
-
-            siteBuffer = new ComputeBuffer(hierarchicalSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
-            siteBuffer.SetData(hierarchicalSites);
-            rootRangesBuffer = new ComputeBuffer(RootSiteCount, sizeof(int) * 2, ComputeBufferType.Structured);
-            rootNeighborsBuffer = new ComputeBuffer(rootNeighbors.Count, sizeof(int), ComputeBufferType.Structured);
-            rootRangesBuffer.SetData(rootNeighborRanges);
-            rootNeighborsBuffer.SetData(rootNeighbors);
+            siteBuffer = new ComputeBuffer(transportSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
+            siteBuffer.SetData(transportSites);
+            rootRangesBuffer = new ComputeBuffer(transportRanges.Count, sizeof(int) * 2, ComputeBufferType.Structured);
+            rootNeighborsBuffer = new ComputeBuffer(transportNeighbors.Count, sizeof(int), ComputeBufferType.Structured);
+            rootRangesBuffer.SetData(transportRanges);
+            rootNeighborsBuffer.SetData(transportNeighbors);
+            transportEdgeBuffer = new ComputeBuffer(transportEdgeEndpoints.Count, sizeof(float) * 4);
+            transportEdgeBuffer.SetData(transportEdgeEndpoints);
             planetMaterial.SetBuffer("_CellSites", siteBuffer);
+            planetMaterial.SetBuffer("_TransportEdgeEndpoints", transportEdgeBuffer);
             planetMaterial.SetBuffer("_RootRanges", rootRangesBuffer);
             planetMaterial.SetBuffer("_RootNeighbors", rootNeighborsBuffer);
-            planetMaterial.SetTexture("_RootLookup", rootLookup);
+            planetMaterial.SetTexture("_TransportLookup0", transportLookups[0]);
+            if (TransportLayerCount > 1) planetMaterial.SetTexture("_TransportLookup1", transportLookups[1]);
+            if (TransportLayerCount > 2) planetMaterial.SetTexture("_TransportLookup2", transportLookups[2]);
+            planetMaterial.SetInt("_TransportSiteBase0", transportSiteBases[0]);
+            planetMaterial.SetInt("_TransportSiteBase1", TransportLayerCount > 1 ? transportSiteBases[1] : 0);
+            planetMaterial.SetInt("_TransportSiteBase2", TransportLayerCount > 2 ? transportSiteBases[2] : 0);
+            planetMaterial.SetInt("_TransportLayerCount", TransportLayerCount);
+            planetMaterial.SetInt("_TransportTierMask", (1<<TransportLayerCount)-1);
+            planetMaterial.SetFloatArray("_TransportRoadWidthsMeters", PlanetDetail.TransportRoadWidthsMeters);
+            planetMaterial.SetFloatArray("_TransportRoadHeightsMeters", PlanetDetail.TransportRoadHeightsMeters);
+            planetMaterial.SetInt("_GroundRoadCount", LevelCount - TransportLayerCount);
+            planetMaterial.SetFloatArray("_GroundRoadWidthsMeters", PlanetDetail.GroundRoadWidthsMeters);
+            planetMaterial.SetFloat("_EarthRadiusMeters", (float)PlanetDetail.EarthRadiusMeters);
+            planetMaterial.SetFloat("_TransportRoadAlpha", PlanetDetail.TransportRoadAlpha);
+            planetMaterial.SetFloat("_FinalTileSizeMeters", PlanetDetail.FinalTileSizeMeters);
+            planetMaterial.SetFloat("_FinalGapWidthMeters", PlanetDetail.FinalGapWidthMeters);
+
+            // The building/cell partition has its own seed and precomputed prefix.
+            // It is independent of all elevated road surfaces.
+            Status = "Generating independent ground-cell partition";
+            rootSites.Clear(); hierarchicalSites.Clear(); hullFaces.Clear();
+            rootNeighborRanges.Clear(); rootNeighbors.Clear();
+            coarseCellRanges.Clear(); coarseCellVertices.Clear();
+            randomState = 0xA0761D6478BD642FUL + (ulong)PartitionSeed;
+            GenerateRootSites(RootSiteCount);
+            BuildConvexHull();
+            BuildRootAdjacency();
+            List<Cell> partitionCells = BuildRootVoronoiCells();
+            for (int level = 0; level < PartitionPrecomputedLevelCount - 1; level++)
+            {
+                var children = new List<Cell>(partitionCells.Count * ChildrenPerCell);
+                for (int i = 0; i < partitionCells.Count; i++)
+                {
+                    children.AddRange(SubdivideCell(partitionCells[i]));
+                    if ((i + 1) % ParentsPerFrame == 0) yield return null;
+                }
+                partitionCells = children;
+            }
+            BuildCoarsePolygons(partitionCells);
+            partitionSitesBuffer=new ComputeBuffer(hierarchicalSites.Count,16);partitionSitesBuffer.SetData(hierarchicalSites);
+            partitionRootRangesBuffer=new ComputeBuffer(rootNeighborRanges.Count,8);partitionRootRangesBuffer.SetData(rootNeighborRanges);
+            partitionRootNeighborsBuffer=new ComputeBuffer(rootNeighbors.Count,4);partitionRootNeighborsBuffer.SetData(rootNeighbors);
+            planetMaterial.SetBuffer("_PartitionSites",partitionSitesBuffer);
+            planetMaterial.SetBuffer("_PartitionRootRanges",partitionRootRangesBuffer);
+            planetMaterial.SetBuffer("_PartitionRootNeighbors",partitionRootNeighborsBuffer);
+            Status = "Building independent ground-cell lookup";
+            yield return BuildPartitionLookup();
+            planetMaterial.SetTexture("_PartitionLookup", partitionLookup);
+
             coarseRangesBuffer = new ComputeBuffer(coarseCellRanges.Count, sizeof(int) * 2);
             coarseVerticesBuffer = new ComputeBuffer(coarseCellVertices.Count, sizeof(float) * 4);
             coarseRangesBuffer.SetData(coarseCellRanges);
             coarseVerticesBuffer.SetData(coarseCellVertices);
             planetMaterial.SetBuffer("_CoarseCellRanges", coarseRangesBuffer);
             planetMaterial.SetBuffer("_CoarseCellVertices", coarseVerticesBuffer);
-            planetMaterial.SetInt("_LocalSeed", LocalSeed);
-            planetMaterial.SetInt("_PrecomputedLevels", PrecomputedLevelCount);
-            adaptiveCache = new AdaptiveCellCache(planetMaterial, coarseCellRanges, coarseCellVertices, LocalSeed);
+            adaptiveCache = new AdaptiveCellCache(planetMaterial, coarseCellRanges, coarseCellVertices, PartitionSeed);
             Camera.onPreCull += PrepareAdaptiveCamera;
-            planetMaterial.SetFloat("_RoadHalfWidthPixels", 0.8f);
             planetMaterial.SetInt("_RoadsReady", 1);
             proxy.enabled = true;
-            Status = "GPU adaptive cells ready";
-            Debug.Log($"[SphericalRoadNetwork] maxLevels={LevelCount} precomputedLevels={PrecomputedLevelCount} coarseSites={hierarchicalSites.Count} coarseCells={coarseCellRanges.Count}; fine cells are generated on demand in the GPU pool.");
+            Status = "Independent transport layers + ground cells ready";
+            Debug.Log($"[SphericalRoadNetwork] transportLayers={PlanetDetail.NonPartitioningTransportLayers} maxGroundLevels={LevelCount} independentGroundCells={coarseCellRanges.Count}; no unbounded split lines.");
         }
 
         void BuildCoarsePolygons(List<Cell> cells)
@@ -141,7 +181,7 @@ namespace FinityDemo
                 if (polygon.Count < 3) throw new InvalidOperationException("Degenerate coarse polygon.");
                 // Every selected child adds at most three edges. The final level
                 // draws its constraints without clipping another polygon.
-                if (polygon.Count + 3 * (LevelCount - PrecomputedLevelCount - 1) > LocalPolygonCapacity)
+                if (polygon.Count + 3 * (LevelCount - PartitionPrecomputedLevelCount - 1) > LocalPolygonCapacity)
                     throw new InvalidOperationException("Local polygon capacity is insufficient.");
                 maxVertices = Math.Max(maxVertices, polygon.Count);
                 coarseCellRanges.Add(new Vector2Int(coarseCellVertices.Count, polygon.Count));
@@ -154,9 +194,9 @@ namespace FinityDemo
             Debug.Log($"[SphericalRoadNetwork] coarse polygon maxVertices={maxVertices} localCapacity={LocalPolygonCapacity}");
         }
 
-        void GenerateRootSites()
+        void GenerateRootSites(int count)
         {
-            for (int i = 0; i < RootSiteCount; i++)
+            for (int i = 0; i < count; i++)
             {
                 float z = (float)(2.0 * NextUnit() - 1.0);
                 float phi = (float)(2.0 * Math.PI * NextUnit());
@@ -179,16 +219,56 @@ namespace FinityDemo
 
         IEnumerator BuildRootLookup()
         {
-            rootLookup = new Texture2D(RootLookupWidth, RootLookupHeight, TextureFormat.R8, false, true)
+            int scale = Mathf.Max(1, Mathf.RoundToInt(Mathf.Sqrt(rootSites.Count / (float)RootSiteCount)));
+            int width = Mathf.Max(64, RootLookupWidth / scale);
+            int height = Mathf.Max(32, RootLookupHeight / scale);
+            rootLookup = new Texture2D(width, height, TextureFormat.RGBA32, false, true)
             {
-                name = "Spherical Root Site Seed Lookup",
+                name = $"Transport Site Lookup {rootSites.Count}",
                 filterMode = FilterMode.Point,
                 wrapModeU = TextureWrapMode.Repeat,
                 wrapModeV = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.DontSave
             };
+            var pixels = new Color32[width * height];
+            for (int y0 = 0; y0 < height; y0 += RootLookupRowsPerFrame)
+            {
+                int yEnd = Math.Min(height, y0 + RootLookupRowsPerFrame);
+                for (int y = y0; y < yEnd; y++)
+                {
+                    float z = 2f * ((y + 0.5f) / height) - 1f;
+                    float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
+                    for (int x = 0; x < width; x++)
+                    {
+                        float phi = 2f * Mathf.PI * ((x + 0.5f) / width - 0.5f);
+                        Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
+                        int seed = (x + y * width) % rootSites.Count;
+                        int site = WalkRootNeighbors(direction, seed, out int steps);
+                        if (site < 0)
+                            throw new InvalidOperationException($"Transport tier lookup did not converge: sites={rootSites.Count} x={x} y={y}");
+                        pixels[y * width + x] = new Color32((byte)(site & 255), (byte)(site >> 8), 0, 255);
+                    }
+                }
+                Status = $"Building transport lookup {rootSites.Count}: {yEnd}/{height} rows";
+                yield return null;
+            }
+            rootLookup.SetPixelData(pixels, 0);
+            rootLookup.Apply(false, true);
+        }
 
-            var pixels = new byte[RootLookupWidth * RootLookupHeight];
+        IEnumerator BuildPartitionLookup()
+        {
+            partitionLookup = new Texture2D(RootLookupWidth, RootLookupHeight, TextureFormat.RGBA32, false, true)
+            {
+                name = "Independent Ground Cell Lookup",
+                filterMode = FilterMode.Point,
+                wrapModeU = TextureWrapMode.Repeat,
+                wrapModeV = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.DontSave
+            };
+            var pixels = new Color32[RootLookupWidth * RootLookupHeight];
+            int level2Base = RootSiteCount;
+            int level3Base = RootSiteCount + RootSiteCount * 4;
             for (int y0 = 0; y0 < RootLookupHeight; y0 += RootLookupRowsPerFrame)
             {
                 int yEnd = Math.Min(RootLookupHeight, y0 + RootLookupRowsPerFrame);
@@ -200,32 +280,42 @@ namespace FinityDemo
                     {
                         float phi = 2f * Mathf.PI * ((x + 0.5f) / RootLookupWidth - 0.5f);
                         Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
-                        pixels[y * RootLookupWidth + x] = FindNearestRootSite(direction);
+                        int root = 0;
+                        float bestScore = float.NegativeInfinity;
+                        for (int site = 0; site < RootSiteCount; site++)
+                        {
+                            float score = Vector3.Dot(direction, rootSites[site]);
+                            if (score > bestScore) { bestScore = score; root = site; }
+                        }
+                        int bestChild = 0;
+                        bestScore = float.NegativeInfinity;
+                        for (int child = 0; child < ChildrenPerCell; child++)
+                        {
+                            float score = Vector3.Dot(direction, (Vector3)hierarchicalSites[level2Base + root * 4 + child]);
+                            if (score > bestScore) { bestScore = score; bestChild = child; }
+                        }
+                        int parent = root * 4 + bestChild;
+                        bestChild = 0;
+                        bestScore = float.NegativeInfinity;
+                        for (int child = 0; child < ChildrenPerCell; child++)
+                        {
+                            float score = Vector3.Dot(direction, (Vector3)hierarchicalSites[level3Base + parent * 4 + child]);
+                            if (score > bestScore) { bestScore = score; bestChild = child; }
+                        }
+                        int coarse = parent * 4 + bestChild;
+                        pixels[y * RootLookupWidth + x] = new Color32((byte)(coarse & 255), (byte)(coarse >> 8), 0, 255);
                     }
                 }
-                Status = $"Building root seed lookup: {yEnd}/{RootLookupHeight} rows";
+                Status = $"Building independent ground lookup: {yEnd}/{RootLookupHeight} rows";
                 yield return null;
             }
-
-            rootLookup.SetPixelData(pixels, 0);
-            rootLookup.Apply(false, true);
-        }
-
-        byte FindNearestRootSite(Vector3 direction)
-        {
-            int best = 0;
-            float bestScore = float.NegativeInfinity;
-            for (int i = 0; i < rootSites.Count; i++)
-            {
-                float score = Vector3.Dot(direction, rootSites[i]);
-                if (score > bestScore) { bestScore = score; best = i; }
-            }
-            return (byte)best;
+            partitionLookup.SetPixelData(pixels, 0);
+            partitionLookup.Apply(false, true);
         }
 
         void BuildRootAdjacency()
         {
-            var neighbors = new HashSet<int>[RootSiteCount];
+            var neighbors = new HashSet<int>[rootSites.Count];
             for (int i = 0; i < neighbors.Length; i++) neighbors[i] = new HashSet<int>();
             foreach (Face face in hullFaces)
             {
@@ -246,6 +336,51 @@ namespace FinityDemo
             }
         }
 
+        void AppendTransportTier(int tier)
+        {
+            int siteBase = transportSites.Count;
+            transportSiteBases[tier] = siteBase;
+            for (int i = 0; i < rootSites.Count; i++)
+            {
+                Vector3 site = rootSites[i];
+                transportSites.Add(new Vector4(site.x, site.y, site.z, 0));
+            }
+            int neighborBase = transportNeighbors.Count;
+            var dualVertices = new Dictionary<IndexEdge, List<Vector3>>();
+            foreach (Face face in hullFaces)
+            {
+                Vector3 a = rootSites[face.a];
+                Vector3 cross = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a);
+                double magnitude = Math.Sqrt((double)cross.x*cross.x+(double)cross.y*cross.y+(double)cross.z*cross.z);
+                if(magnitude<=1e-30)throw new InvalidOperationException("Degenerate transport hull face");
+                Vector3 normal = new Vector3((float)(cross.x/magnitude),(float)(cross.y/magnitude),(float)(cross.z/magnitude));
+                if (Vector3.Dot(normal, a) < 0) normal = -normal;
+                AddDualVertex(dualVertices, new IndexEdge(face.a, face.b), normal);
+                AddDualVertex(dualVertices, new IndexEdge(face.b, face.c), normal);
+                AddDualVertex(dualVertices, new IndexEdge(face.c, face.a), normal);
+            }
+            for (int i = 0; i < rootNeighborRanges.Count; i++)
+            {
+                Vector2Int range = rootNeighborRanges[i];
+                transportRanges.Add(new Vector2Int(neighborBase + range.x, range.y));
+                for (int j = 0; j < range.y; j++)
+                {
+                    int neighbor = rootNeighbors[range.x + j];
+                    if (!dualVertices.TryGetValue(new IndexEdge(i, neighbor), out List<Vector3> endpoints) || endpoints.Count != 2)
+                        throw new InvalidOperationException($"Transport tier {tier} edge {i}-{neighbor} has {endpoints?.Count ?? 0} dual endpoints");
+                    transportEdgeEndpoints.Add(new Vector4(endpoints[0].x,endpoints[0].y,endpoints[0].z,0));
+                    transportEdgeEndpoints.Add(new Vector4(endpoints[1].x,endpoints[1].y,endpoints[1].z,0));
+                }
+            }
+            foreach (int neighbor in rootNeighbors) transportNeighbors.Add(siteBase + neighbor);
+        }
+
+        static void AddDualVertex(Dictionary<IndexEdge,List<Vector3>> vertices,IndexEdge edge,Vector3 vertex)
+        {
+            if(!vertices.TryGetValue(edge,out List<Vector3> list)){list=new List<Vector3>(2);vertices.Add(edge,list);}
+            list.Add(vertex);
+        }
+
         void ValidateRootAdjacency()
         {
             const int probes = 4096;
@@ -257,12 +392,11 @@ namespace FinityDemo
                 float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
                 float phi = (float)(probe * goldenAngle);
                 Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
-                int start = (probe * 73 + 19) % RootSiteCount;
+                int start = (probe * 73 + 19) % rootSites.Count;
                 int found = WalkRootNeighbors(direction, start, out int steps);
                 if (found < 0)
                 {
-                    Debug.LogError($"[SphericalRoadNetwork] root neighbor walk failed to converge at probe {probe}.");
-                    return;
+                    throw new InvalidOperationException($"[SphericalRoadNetwork] root neighbor walk failed to converge at probe {probe}.");
                 }
                 maxWalkSteps = Mathf.Max(maxWalkSteps, steps);
 
@@ -283,8 +417,7 @@ namespace FinityDemo
                 }
                 if (found != exactBest)
                 {
-                    Debug.LogError($"[SphericalRoadNetwork] root neighbor mismatch at probe {probe}: got={found} expected={exactBest}.");
-                    return;
+                    throw new InvalidOperationException($"[SphericalRoadNetwork] root neighbor mismatch at probe {probe}: got={found} expected={exactBest}.");
                 }
 
                 Vector2Int range = rootNeighborRanges[found];
@@ -309,7 +442,7 @@ namespace FinityDemo
         {
             int current = start;
             float currentScore = Vector3.Dot(direction, rootSites[current]);
-            for (steps = 0; steps < 64; steps++)
+            for (steps = 0; steps < 256; steps++)
             {
                 Vector2Int range = rootNeighborRanges[current];
                 bool moved = false;
@@ -358,7 +491,7 @@ namespace FinityDemo
                 hullEdges.Add(new IndexEdge(face.c, face.a));
             }
             Debug.Log($"[SphericalRoadNetwork] rootSites={rootSites.Count} voronoiVertices={hullFaces.Count} rootRoads={hullEdges.Count}");
-            if (hullFaces.Count != 2 * RootSiteCount - 4 || hullEdges.Count != 3 * RootSiteCount - 6)
+            if (hullFaces.Count != 2 * rootSites.Count - 4 || hullEdges.Count != 3 * rootSites.Count - 6)
                 Debug.LogError("[SphericalRoadNetwork] Root spherical triangulation is not closed.");
         }
 
@@ -453,7 +586,10 @@ namespace FinityDemo
             foreach (Face face in hullFaces)
             {
                 Vector3 a = rootSites[face.a];
-                Vector3 normal = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a).normalized;
+                Vector3 cross = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a);
+                double magnitude = Math.Sqrt((double)cross.x*cross.x+(double)cross.y*cross.y+(double)cross.z*cross.z);
+                if(magnitude<=1e-30)throw new InvalidOperationException("Degenerate transport hull face");
+                Vector3 normal = new Vector3((float)(cross.x/magnitude),(float)(cross.y/magnitude),(float)(cross.z/magnitude));
                 Vector3 circumcenter = normal;
                 if (Vector3.Dot(circumcenter, a) < 0f) circumcenter = -circumcenter;
                 cells[face.a].vertices.Add(circumcenter);
@@ -591,12 +727,26 @@ namespace FinityDemo
                 rootNeighborsBuffer.Release();
                 rootNeighborsBuffer = null;
             }
+            partitionSitesBuffer?.Release();partitionRootRangesBuffer?.Release();partitionRootNeighborsBuffer?.Release();
+            if (transportEdgeBuffer != null) { transportEdgeBuffer.Release(); transportEdgeBuffer = null; }
             if (coarseRangesBuffer != null) { coarseRangesBuffer.Release(); coarseRangesBuffer = null; }
             if (coarseVerticesBuffer != null) { coarseVerticesBuffer.Release(); coarseVerticesBuffer = null; }
+            for (int i = 0; i < transportLookups.Length; i++)
+            {
+                if (transportLookups[i] == null) continue;
+                if (Application.isPlaying) Destroy(transportLookups[i]);
+                else DestroyImmediate(transportLookups[i]);
+                transportLookups[i] = null;
+            }
             if (rootLookup != null)
             {
-                Destroy(rootLookup);
+                if (Application.isPlaying) Destroy(rootLookup); else DestroyImmediate(rootLookup);
                 rootLookup = null;
+            }
+            if (partitionLookup != null)
+            {
+                if (Application.isPlaying) Destroy(partitionLookup); else DestroyImmediate(partitionLookup);
+                partitionLookup = null;
             }
         }
 
