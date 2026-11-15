@@ -36,6 +36,7 @@ namespace FinityDemo
             proxy.name = "Planet Ray Proxy";
             Object.Destroy(proxy.GetComponent<Collider>());
             proxy.GetComponent<Renderer>().sharedMaterial = material;
+            proxy.GetComponent<Renderer>().enabled = false; // Enabled after all GPU buffers are bound.
             proxy.transform.SetParent(cameraObject.transform, false);
 
             var sunObject = new GameObject("Preview Sun");
@@ -61,7 +62,7 @@ namespace FinityDemo
         public static OrbitPreviewController Instance { get; private set; }
         public float Altitude => altitude;
 
-        const float MinAltitude = 0.1f;
+        const float MinAltitude = 0.00001f;
         const float MaxAltitude = 1e17f;
         const float DegreesPerPixel = 0.22f;
         const float WheelExponent = 0.18f;
@@ -124,6 +125,7 @@ namespace FinityDemo
             transform.SetPositionAndRotation(radial * (PlanetRadius + altitude), orbitRotation);
 
             if (viewCamera == null || proxy == null) return;
+            viewCamera.nearClipPlane = Mathf.Max(0.000001f, Mathf.Min(0.02f, altitude * 0.1f));
             viewCamera.farClipPlane = Mathf.Max(1000f, Mathf.Min(MaxAltitude, PlanetRadius + altitude + 100f));
 
             float tanHalfFov = Mathf.Tan(viewCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
@@ -132,6 +134,7 @@ namespace FinityDemo
             proxy.localScale = new Vector3(2f * proxyDistance * tanHalfFov * viewCamera.aspect,
                 2f * proxyDistance * tanHalfFov, 1f);
 
+            Shader.SetGlobalFloat("_PlanetAltitude", altitude);
             Shader.SetGlobalFloat("_PlanetTanHalfFov", tanHalfFov);
             Shader.SetGlobalFloat("_PlanetAspect", viewCamera.aspect);
             Shader.SetGlobalVector("_PlanetCameraRight", transform.right);

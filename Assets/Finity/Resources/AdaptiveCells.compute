@@ -1,0 +1,267 @@
+#pragma kernel ResetStats
+#pragma kernel Evaluate
+#pragma kernel Prune
+#include "../AdaptiveGeometry.hlsl"
+
+RWStructuredBuffer<AdaptiveNode> _Nodes;
+RWStructuredBuffer<float2> _Vertices;
+RWStructuredBuffer<float4> _Planes;
+StructuredBuffer<float4> _Frames;
+RWStructuredBuffer<int> _Counters;
+RWStructuredBuffer<uint> _FreeBlocks;
+int _RootCount, _Capacity, _Level, _MaxLevels, _Seed;
+float3 _CameraPosition, _CameraRight, _CameraUp, _CameraForward;
+float4 _Projection; // tanHalfFov, aspect, width, height
+float4 _Thresholds; // split pixel area, merge pixel area, planet radius, near
+
+uint PairIndex(uint a, uint b) { return a * (7u - a) / 2u + b - a - 1u; }
+float3 PairPlane(float3 lines[6], uint a, uint b)
+{
+    return a < b ? lines[PairIndex(a,b)] : -lines[PairIndex(b,a)];
+}
+
+// Conservative cap rejection, followed by a viewport-clipped projected area.
+// Sample edge midpoints on the sphere; this is an area estimate, never geometry
+// used by the road renderer. The exact pixel boundaries remain great circles.
+#define PROJECT_CAPACITY (ADAPTIVE_CAPACITY * 2 + 8)
+float ClipSide(float3 v, uint side)
+{
+    float tx=_Projection.x*_Projection.y,ty=_Projection.x;
+    if(side==0) return v.z-_Thresholds.w;
+    if(side==1) return v.x+v.z*tx;
+    if(side==2) return v.z*tx-v.x;
+    if(side==3) return v.y+v.z*ty;
+    if(side==4) return v.z*ty-v.y;
+    // Linear horizon plane in camera-view coordinates.
+    float3 normal=float3(dot(_CameraPosition,_CameraRight),dot(_CameraPosition,_CameraUp),dot(_CameraPosition,_CameraForward));
+    return dot(normal,v)+dot(_CameraPosition,_CameraPosition)-_Thresholds.z*_Thresholds.z;
+}
+float ScreenArea(uint index,AdaptiveNode node)
+{
+    uint frame=node.links.w*3u;
+    float3 u=_Frames[frame].xyz,v=_Frames[frame+1].xyz,n=_Frames[frame+2].xyz;
+    float3 center=normalize(n+node.domain.x*u+node.domain.y*v);
+    float bound=min(2.0,1.414214*node.domain.z);
+    if(dot(_CameraPosition,center)+length(_CameraPosition)*bound<_Thresholds.z) return 0;
+    float3 offset=center*_Thresholds.z-_CameraPosition;
+    float3 view=float3(dot(offset,_CameraRight),dot(offset,_CameraUp),dot(offset,_CameraForward));
+    float radius=bound*_Thresholds.z;
+    if(view.z+radius<=_Thresholds.w) return 0;
+    float tx=_Projection.x*_Projection.y,ty=_Projection.x;
+    if(abs(view.x)>view.z*tx+radius*sqrt(1+tx*tx)) return 0;
+    if(abs(view.y)>view.z*ty+radius*sqrt(1+ty*ty)) return 0;
+
+    float3 projected[PROJECT_CAPACITY],scratch[PROJECT_CAPACITY];
+    [loop] for(uint k=0;k<PROJECT_CAPACITY;k++){projected[k]=0;scratch[k]=0;}
+    int count=0;
+    [loop] for(uint k=0;k<node.state.w;k++)
+    {
+        float2 a=_Vertices[index*ADAPTIVE_CAPACITY+k];
+        float2 b=_Vertices[index*ADAPTIVE_CAPACITY+(k+1u)%node.state.w];
+        [unroll] for(uint sampleIndex=0;sampleIndex<2;sampleIndex++)
+        {
+            float2 q=node.domain.xy+node.domain.z*lerp(a,b,sampleIndex*0.5);
+            float3 worldDirection=normalize(n+q.x*u+q.y*v);
+            float cameraRadius=length(_CameraPosition);
+            float altitude=cameraRadius-_Thresholds.z;
+            if(altitude < _Thresholds.z*0.01)
+            {
+                // In the tiny near-ground viewport, estimate on the nadir tangent
+                // plane. This avoids chord sag hiding a coarse cell whose interior
+                // contains the whole viewport while all its vertices are occluded.
+                float denominator=dot(worldDirection,_CameraPosition/cameraRadius);
+                float3 tangentOffset=worldDirection*(_Thresholds.z/max(denominator,0.01))-_CameraPosition;
+                projected[count++]=float3(dot(tangentOffset,_CameraRight),dot(tangentOffset,_CameraUp),dot(tangentOffset,_CameraForward));
+            }
+            else
+            {
+                float3 delta=worldDirection*_Thresholds.z-_CameraPosition;
+                projected[count++]=float3(dot(delta,_CameraRight),dot(delta,_CameraUp),dot(delta,_CameraForward));
+            }
+        }
+    }
+    [loop] for(uint side=0;side<6;side++)
+    {
+        if(count<3)return 0;
+        int outCount=0;
+        float3 previous=projected[count-1];float previousSide=ClipSide(previous,side);
+        [loop] for(int k=0;k<count;k++)
+        {
+            float3 current=projected[k];float currentSide=ClipSide(current,side);
+            if((currentSide>=0)!=(previousSide>=0))
+            {
+                if(outCount>=PROJECT_CAPACITY)return _Projection.z*_Projection.w;
+                scratch[outCount++]=lerp(previous,current,previousSide/(previousSide-currentSide));
+            }
+            if(currentSide>=0)
+            {
+                if(outCount>=PROJECT_CAPACITY)return _Projection.z*_Projection.w;
+                scratch[outCount++]=current;
+            }
+            previous=current;previousSide=currentSide;
+        }
+        count=outCount;
+        [loop] for(int k=0;k<count;k++)projected[k]=scratch[k];
+    }
+    if(count<3)return 0;
+    float area=0;
+    float2 previous=projected[count-1].xy/projected[count-1].z;
+    [loop] for(int k=0;k<count;k++)
+    {
+        float2 current=projected[k].xy/projected[k].z;
+        area+=previous.x*current.y-current.x*previous.y;
+        previous=current;
+    }
+    // Small safety margin for the curved arc between samples.
+    return abs(area)*0.5/(tx*ty)*0.25*_Projection.z*_Projection.w*1.05;
+}
+
+bool AllocateBlock(out uint block)
+{
+    // Allocation and returning blocks occur in separate dispatch phases.
+    // One signed fetch-sub reserves a unique positive ticket; exhaustion never
+    // spins and never converts a negative transient counter into an array index.
+    int available;
+    InterlockedAdd(_Counters[0], -1, available);
+    block = 0;
+    if (available <= 0)
+    {
+        InterlockedAdd(_Counters[0], 1);
+        return false;
+    }
+    block = _FreeBlocks[available - 1];
+    return true;
+}
+void ReturnBlock(uint block)
+{
+    int destination;
+    InterlockedAdd(_Counters[0], 1, destination);
+    _FreeBlocks[destination] = block;
+}
+
+bool Split(uint index, inout AdaptiveNode node)
+{
+    float2 polygon[ADAPTIVE_CAPACITY];
+    [unroll] for (uint i=0; i<ADAPTIVE_CAPACITY; i++) polygon[i]=0;
+    [loop] for (uint i=0; i<node.state.w; i++) polygon[i]=_Vertices[index*ADAPTIVE_CAPACITY+i];
+    float2 sites[4];
+    GenerateAdaptiveSites(polygon, (int)node.state.w, node.path, node.links.z+1u, (uint)_Seed, sites);
+    if (!AdaptiveSitesValid(sites)) { InterlockedAdd(_Counters[6],1u); return false; }
+    float3 lines[6];
+    [unroll] for(uint a=0;a<3;a++)
+        [unroll] for(uint b=a+1;b<4;b++)
+        {
+            float3 boundary=AdaptiveBisector(sites[a],sites[b],node.domain);
+            float norm=length(boundary.xy);
+            if (!(norm>1e-10)) { InterlockedAdd(_Counters[6],1u); return false; }
+            lines[PairIndex(a,b)]=boundary/norm;
+        }
+    uint block;
+    if(!AllocateBlock(block)) { InterlockedAdd(_Counters[5],1u); return false; }
+    uint baseIndex=(uint)_RootCount+block*4u;
+    bool valid=true;
+    [loop] for(uint child=0;child<4;child++)
+    {
+        float2 clipped[ADAPTIVE_CAPACITY];
+        [unroll] for(uint v=0;v<ADAPTIVE_CAPACITY;v++) clipped[v]=polygon[v];
+        int count=(int)node.state.w;
+        [unroll] for(uint other=0;other<4;other++)
+            if(other!=child)
+            {
+                if(!ClipAdaptivePolygon(clipped,count,PairPlane(lines,child,other))) valid=false;
+            }
+        if(!valid) break;
+        float2 lo=1e20,hi=-1e20;
+        [loop] for(int v=0;v<count;v++) { lo=min(lo,clipped[v]); hi=max(hi,clipped[v]); }
+        float2 center=(lo+hi)*0.5;
+        float scale=max(hi.x-lo.x,hi.y-lo.y)*0.5;
+        if(!(scale>1e-8)) { valid=false; break; }
+        AdaptiveNode result=(AdaptiveNode)0;
+        result.domain=float4(node.domain.xy+node.domain.z*center,node.domain.z*scale,0);
+        result.links=uint4(index,0,node.links.z+1,node.links.w);
+        result.state=uint4(1,0,0,(uint)count);
+        result.path=AdaptiveChildPath(node.path,child);
+        // Keep a local numerical floor, not a world epsilon that moves borders.
+        if(!(result.domain.z>1e-12)) { valid=false; break; }
+        _Nodes[baseIndex+child]=result;
+        [loop] for(int v=0;v<count;v++)
+            _Vertices[(baseIndex+child)*ADAPTIVE_CAPACITY+v]=(clipped[v]-center)/scale;
+    }
+    if(!valid)
+    {
+        [unroll] for(uint child=0;child<4;child++) _Nodes[baseIndex+child]=(AdaptiveNode)0;
+        // No other allocations can read a returned block until the next dispatch.
+        // Failed blocks are left assigned to this collapsed node for Prune.
+        node.links.y=block+1;
+        InterlockedAdd(_Counters[6],1u);
+        return false;
+    }
+    [unroll] for(uint p=0;p<6;p++) _Planes[index*6+p]=float4(lines[p],0);
+    // Publish after every sibling and every plane has been written. The next
+    // depth is a separate dispatch; rasterization occurs after all dispatches.
+    node.links.y=block+1u;
+    InterlockedAdd(_Counters[3],1u);
+    return true;
+}
+
+[numthreads(8,1,1)]
+void ResetStats(uint3 id:SV_DispatchThreadID)
+{
+    if(id.x>0 && id.x<8) _Counters[id.x]=0;
+}
+
+[numthreads(64,1,1)]
+void Evaluate(uint3 id:SV_DispatchThreadID)
+{
+    uint index=id.x;
+    if(index>=(uint)_Capacity) return;
+    AdaptiveNode node=_Nodes[index];
+    if(node.state.x==0 || node.links.z!=(uint)_Level) return;
+    bool reachable=true;
+    if(index>=(uint)_RootCount)
+    {
+        AdaptiveNode parent=_Nodes[node.links.x];
+        reachable=parent.state.x!=0 && parent.state.y!=0 && parent.state.z!=0;
+    }
+    node.state.y=0; node.state.z=0;
+    node.domain.w=0;
+    if(reachable)
+    {
+        float area=ScreenArea(index,node);
+        node.domain.w=area;
+        if(area>0)
+        {
+            node.state.y=1;
+            InterlockedAdd(_Counters[7],1u);
+            float threshold=node.links.y!=0 ? _Thresholds.y : _Thresholds.x;
+            if(area>threshold && node.links.z+1u<(uint)_MaxLevels)
+            {
+                if(node.links.y!=0) node.state.z=1;
+                else if(Split(index,node)) node.state.z=1;
+            }
+            if(node.state.z==0)
+            {
+                InterlockedAdd(_Counters[1],1u);
+                InterlockedMax(_Counters[2],(int)node.links.z+1);
+            }
+        }
+    }
+    _Nodes[index]=node;
+}
+
+[numthreads(64,1,1)]
+void Prune(uint3 id:SV_DispatchThreadID)
+{
+    uint index=id.x;
+    if(index>=(uint)_Capacity) return;
+    AdaptiveNode node=_Nodes[index];
+    if(node.state.x==0 || node.links.z!=(uint)_Level || node.links.y==0 || node.state.z!=0) return;
+    uint block=node.links.y-1u;
+    uint childBase=(uint)_RootCount+4u*block;
+    [unroll] for(uint c=0;c<4;c++)
+        if(_Nodes[childBase+c].links.y!=0) return;
+    [unroll] for(uint c=0;c<4;c++) _Nodes[childBase+c]=(AdaptiveNode)0;
+    node.links.y=0; _Nodes[index]=node;
+    ReturnBlock(block);
+    InterlockedAdd(_Counters[4],1u);
+}

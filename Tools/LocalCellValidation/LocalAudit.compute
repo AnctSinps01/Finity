@@ -1,0 +1,33 @@
+#pragma kernel Audit
+#include "../LocalCells.hlsl"
+StructuredBuffer<uint2> _Requests;
+RWStructuredBuffer<float4> _Results;
+int _RequestCount;
+[numthreads(64,1,1)]
+void Audit(uint3 dispatch : SV_DispatchThreadID)
+{
+    uint query = dispatch.x;
+    if (query >= (uint)_RequestCount) return;
+    uint2 request = _Requests[query];
+    uint outputBase = query * 41u;
+    float3 polygon[FINITY_LOCAL_CAPACITY];
+    int count = LoadCoarsePolygon(request.x, polygon);
+    float3 first[4], second[4];
+    bool ok = GenerateLocalSites(polygon, count, request.x, 3u, first);
+    if (ok) ok = ClipLocalChild(polygon, count, first, (int)request.y);
+    if (ok) ok = GenerateLocalSites(polygon, count, request.x * 4u + request.y, 4u, second);
+    _Results[outputBase] = float4(request.x, request.y, count, ok ? 1 : 0);
+    [unroll] for (uint i = 0; i < 4; i++)
+    {
+        _Results[outputBase + 1u + i] = float4(first[i], 0);
+        _Results[outputBase + 5u + i] = ok ? float4(second[i], 0) : 0;
+    }
+    [unroll] for (uint v = 0; v < FINITY_LOCAL_CAPACITY; v++)
+    {
+        float4 value = 0;
+        if (v < (uint)count) value = float4(polygon[v], 0);
+        _Results[outputBase + 9u + v] = value;
+    }
+    [unroll] for (uint padding = FINITY_LOCAL_CAPACITY; padding < 32u; padding++)
+        _Results[outputBase + 9u + padding] = 0;
+}

@@ -8,17 +8,23 @@ namespace FinityDemo
     sealed class SphericalRoadNetwork : MonoBehaviour
     {
         const int RootSiteCount = 256;
-        const int LevelCount = 5;
+        const int LevelCount = PlanetDetail.MaxLevels;
+        const int PrecomputedLevelCount = PlanetDetail.PrecomputedLevels;
+        const int CoarseLeafCount = RootSiteCount << (2 * (PrecomputedLevelCount - 1));
+        const int CoarseSiteCount = RootSiteCount * ((1 << (2 * PrecomputedLevelCount)) - 1) / 3;
+        const int LocalPolygonCapacity = PlanetDetail.PolygonCapacity;
+        const int LocalSeed = 20261114;
         const int ChildrenPerCell = 4;
         const int RootLookupWidth = 512;
         const int RootLookupHeight = 256;
         const int RootLookupRowsPerFrame = 4;
         const int ParentsPerFrame = 128;
         const float VisibleFaceEpsilon = 1e-10f;
-        const float ClipEpsilon = 1e-7f;
 
         readonly List<Vector3> rootSites = new List<Vector3>(RootSiteCount);
-        readonly List<Vector4> hierarchicalSites = new List<Vector4>(87296);
+        readonly List<Vector4> hierarchicalSites = new List<Vector4>(CoarseSiteCount);
+        readonly List<Vector2Int> coarseCellRanges = new List<Vector2Int>(CoarseLeafCount);
+        readonly List<Vector4> coarseCellVertices = new List<Vector4>();
         readonly List<Face> hullFaces = new List<Face>();
         readonly List<Vector2Int> rootNeighborRanges = new List<Vector2Int>(RootSiteCount);
         readonly List<int> rootNeighbors = new List<int>();
@@ -29,6 +35,17 @@ namespace FinityDemo
         ComputeBuffer siteBuffer;
         ComputeBuffer rootRangesBuffer;
         ComputeBuffer rootNeighborsBuffer;
+        ComputeBuffer coarseRangesBuffer;
+        ComputeBuffer coarseVerticesBuffer;
+
+        AdaptiveCellCache adaptiveCache;
+
+        void PrepareAdaptiveCamera(Camera camera)
+        {
+            if (adaptiveCache == null || camera.GetComponent<OrbitPreviewController>() == null) return;
+            adaptiveCache.UpdateForCamera(camera, OrbitPreviewController.PlanetRadius);
+            Status = adaptiveCache.Status;
+        }
 
         public static string Status { get; private set; } = "Waiting for scene startup";
 
@@ -59,7 +76,7 @@ namespace FinityDemo
             Status = "Building local root-site lookup";
             yield return BuildRootLookup();
 
-            for (int level = 0; level < LevelCount - 1; level++)
+            for (int level = 0; level < PrecomputedLevelCount - 1; level++)
             {
                 Status = $"Subdividing cells for level {level + 2}/{LevelCount}";
                 var children = new List<Cell>(cells.Count * ChildrenPerCell);
@@ -83,13 +100,9 @@ namespace FinityDemo
                 cells = children;
             }
 
-            const int ExpectedSiteCount = 87296;
-            if (hierarchicalSites.Count != ExpectedSiteCount)
-            {
-                Status = "Hierarchy site count mismatch";
-                Debug.LogError($"[SphericalRoadNetwork] expected {ExpectedSiteCount} sites, got {hierarchicalSites.Count}.");
-                yield break;
-            }
+            if (hierarchicalSites.Count != CoarseSiteCount)
+                throw new InvalidOperationException($"Expected {CoarseSiteCount} coarse sites, got {hierarchicalSites.Count}.");
+            BuildCoarsePolygons(cells);
 
             siteBuffer = new ComputeBuffer(hierarchicalSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
             siteBuffer.SetData(hierarchicalSites);
@@ -101,10 +114,44 @@ namespace FinityDemo
             planetMaterial.SetBuffer("_RootRanges", rootRangesBuffer);
             planetMaterial.SetBuffer("_RootNeighbors", rootNeighborsBuffer);
             planetMaterial.SetTexture("_RootLookup", rootLookup);
+            coarseRangesBuffer = new ComputeBuffer(coarseCellRanges.Count, sizeof(int) * 2);
+            coarseVerticesBuffer = new ComputeBuffer(coarseCellVertices.Count, sizeof(float) * 4);
+            coarseRangesBuffer.SetData(coarseCellRanges);
+            coarseVerticesBuffer.SetData(coarseCellVertices);
+            planetMaterial.SetBuffer("_CoarseCellRanges", coarseRangesBuffer);
+            planetMaterial.SetBuffer("_CoarseCellVertices", coarseVerticesBuffer);
+            planetMaterial.SetInt("_LocalSeed", LocalSeed);
+            planetMaterial.SetInt("_PrecomputedLevels", PrecomputedLevelCount);
+            adaptiveCache = new AdaptiveCellCache(planetMaterial, coarseCellRanges, coarseCellVertices, LocalSeed);
+            Camera.onPreCull += PrepareAdaptiveCamera;
             planetMaterial.SetFloat("_RoadHalfWidthPixels", 0.8f);
             planetMaterial.SetInt("_RoadsReady", 1);
-            Status = "Road shader ready: 5 levels";
-            Debug.Log($"[SphericalRoadNetwork] levels={LevelCount} sites={hierarchicalSites.Count} rootLookup={RootLookupWidth}x{RootLookupHeight}; root nearest search uses Delaunay adjacency walk; boundaries are analytic great-circle bisectors.");
+            proxy.enabled = true;
+            Status = "GPU adaptive cells ready";
+            Debug.Log($"[SphericalRoadNetwork] maxLevels={LevelCount} precomputedLevels={PrecomputedLevelCount} coarseSites={hierarchicalSites.Count} coarseCells={coarseCellRanges.Count}; fine cells are generated on demand in the GPU pool.");
+        }
+
+        void BuildCoarsePolygons(List<Cell> cells)
+        {
+            if (cells.Count != CoarseLeafCount) throw new InvalidOperationException("Coarse cell index layout changed.");
+            int maxVertices = 0;
+            foreach (Cell cell in cells)
+            {
+                var polygon = cell.vertices;
+                if (polygon.Count < 3) throw new InvalidOperationException("Degenerate coarse polygon.");
+                // Every selected child adds at most three edges. The final level
+                // draws its constraints without clipping another polygon.
+                if (polygon.Count + 3 * (LevelCount - PrecomputedLevelCount - 1) > LocalPolygonCapacity)
+                    throw new InvalidOperationException("Local polygon capacity is insufficient.");
+                maxVertices = Math.Max(maxVertices, polygon.Count);
+                coarseCellRanges.Add(new Vector2Int(coarseCellVertices.Count, polygon.Count));
+                foreach (Vector3 v in polygon)
+                {
+                    Vector3 n = v.normalized;
+                    coarseCellVertices.Add(new Vector4(n.x, n.y, n.z, 0f));
+                }
+            }
+            Debug.Log($"[SphericalRoadNetwork] coarse polygon maxVertices={maxVertices} localCapacity={LocalPolygonCapacity}");
         }
 
         void GenerateRootSites()
@@ -481,36 +528,35 @@ namespace FinityDemo
             return (polygon[0] * wa + polygon[triangle + 1] * wb + polygon[triangle + 2] * wc).normalized;
         }
 
+        static double PlaneSide(Vector3 p, Vector3 n) =>
+            (double)p.x * n.x + (double)p.y * n.y + (double)p.z * n.z;
+
         static List<Vector3> ClipToHemisphere(List<Vector3> polygon, Vector3 normal)
         {
             var output = new List<Vector3>(polygon.Count + 1);
-            if (polygon.Count == 0 || normal.sqrMagnitude < 1e-12f) return output;
+            if (polygon.Count == 0) return output;
+            if (normal.sqrMagnitude == 0f)
+                throw new InvalidOperationException("Coincident Voronoi sites.");
 
             Vector3 previous = polygon[polygon.Count - 1];
-            float previousSide = Vector3.Dot(previous, normal);
-            bool previousInside = previousSide >= -ClipEpsilon;
-            for (int i = 0; i < polygon.Count; i++)
+            double previousSide = PlaneSide(previous, normal);
+            foreach (Vector3 current in polygon)
             {
-                Vector3 current = polygon[i];
-                float currentSide = Vector3.Dot(current, normal);
-                bool currentInside = currentSide >= -ClipEpsilon;
-                if (currentInside != previousInside)
-                    output.Add(IntersectGreatCircles(previous, current, normal));
-                if (currentInside) output.Add(current);
+                double side = PlaneSide(current, normal);
+                if ((side >= 0) != (previousSide >= 0))
+                {
+                    double t = previousSide / (previousSide - side);
+                    double x = previous.x + ((double)current.x - previous.x) * t;
+                    double y = previous.y + ((double)current.y - previous.y) * t;
+                    double z = previous.z + ((double)current.z - previous.z) * t;
+                    double invLength = 1.0 / Math.Sqrt(x * x + y * y + z * z);
+                    output.Add(new Vector3((float)(x * invLength), (float)(y * invLength), (float)(z * invLength)));
+                }
+                if (side >= 0) output.Add(current);
                 previous = current;
-                previousInside = currentInside;
+                previousSide = side;
             }
             return RemoveAdjacentDuplicates(output);
-        }
-
-        static Vector3 IntersectGreatCircles(Vector3 a, Vector3 b, Vector3 clippingNormal)
-        {
-            Vector3 arcNormal = Vector3.Cross(a, b);
-            Vector3 crossing = Vector3.Cross(arcNormal, clippingNormal);
-            if (crossing.sqrMagnitude < 1e-14f) return (a + b).normalized;
-            crossing.Normalize();
-            if (Vector3.Dot(crossing, a + b) < 0f) crossing = -crossing;
-            return crossing;
         }
 
         static List<Vector3> RemoveAdjacentDuplicates(List<Vector3> polygon)
@@ -526,6 +572,9 @@ namespace FinityDemo
 
         void OnDestroy()
         {
+            Camera.onPreCull -= PrepareAdaptiveCamera;
+            adaptiveCache?.Dispose();
+            adaptiveCache = null;
             if (planetMaterial != null) planetMaterial.SetInt("_RoadsReady", 0);
             if (siteBuffer != null)
             {
@@ -542,6 +591,8 @@ namespace FinityDemo
                 rootNeighborsBuffer.Release();
                 rootNeighborsBuffer = null;
             }
+            if (coarseRangesBuffer != null) { coarseRangesBuffer.Release(); coarseRangesBuffer = null; }
+            if (coarseVerticesBuffer != null) { coarseVerticesBuffer.Release(); coarseVerticesBuffer = null; }
             if (rootLookup != null)
             {
                 Destroy(rootLookup);
