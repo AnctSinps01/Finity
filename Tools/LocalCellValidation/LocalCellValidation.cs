@@ -97,8 +97,12 @@ public static class LocalCellValidation
             Drain((IEnumerator)network.GetType().GetMethod("Start", Flags).Invoke(network, null));
             watch.Stop();
             var sites = (ComputeBuffer)Field(network, "siteBuffer");
-            var ranges = (ComputeBuffer)Field(network, "coarseRangesBuffer");
-            var vertices = (ComputeBuffer)Field(network, "coarseVerticesBuffer");
+            var rangesData = (System.Collections.Generic.List<Vector2Int>)Field(network, "coarseCellRanges");
+            var verticesData = (System.Collections.Generic.List<Vector4>)Field(network, "coarseCellVertices");
+            using var ranges = new ComputeBuffer(rangesData.Count, 8);
+            using var vertices = new ComputeBuffer(verticesData.Count, 16);
+            ranges.SetData(rangesData);
+            vertices.SetData(verticesData);
             Require(sites.count == 5376 && ranges.count == 4096, "Unexpected globally stored fine data");
             var rangeData = new Vector2Int[ranges.count]; ranges.GetData(rangeData);
             var vertexData = new Vector4[vertices.count]; vertices.GetData(vertexData);
@@ -168,12 +172,12 @@ public static class LocalCellValidation
             var reseeded = Dispatch(shader, new[] { requests[9137] }, ranges, vertices, Seed + 1);
             Require(!reseeded[1].Equals(single[1]), "Seed does not affect local sites");
             string outputDir = Path.GetFullPath("Review"); Directory.CreateDirectory(outputDir);
-            float[] altitudes = { 18, 1, 0.1f };
+            double[] altitudes = { 11467800, 637100, 63710 };
             var material = GameObject.Find("Planet Ray Proxy").GetComponent<Renderer>().sharedMaterial;
             for (int i = 0; i < altitudes.Length; i++)
             {
-                controller.GetType().GetField("altitude", Flags).SetValue(controller, altitudes[i]); cam.aspect = 1;
-                Call(controller, "UpdateCamera"); Save(cam, Path.Combine(outputDir, "local-" + i + ".png"));
+                cam.aspect = 1;
+                ((FinityDemo.OrbitPreviewController)controller).SetAltitudeMeters(altitudes[i]); Save(cam, Path.Combine(outputDir, "local-" + i + ".png"));
             }
             controller.GetType().GetField("orbitRotation", Flags).SetValue(controller, Quaternion.Euler(89, 125, 10));
             Call(controller, "UpdateCamera"); Save(cam, Path.Combine(outputDir, "local-pole.png"));

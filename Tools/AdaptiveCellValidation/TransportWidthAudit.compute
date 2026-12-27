@@ -1,0 +1,38 @@
+#pragma kernel Check
+#include "../Finity/TransportGeometry.hlsl"
+RWStructuredBuffer<float4> _Results;
+[numthreads(1,1,1)]
+void Check(uint3 id:SV_DispatchThreadID)
+{
+    const float radius=6371300.0;
+    float3 a=float3(0,cos(0.1),-sin(0.1)),b=float3(0,cos(0.1),sin(0.1));
+    for(uint w=0;w<3;w++)for(uint s=0;s<5;s++)for(uint side=0;side<2;side++)
+    {
+        float width=100.0*(w+1);
+        float angle=(-0.08+0.04*s),latitude=(side==0?-1:1)*width*0.5/radius;
+        float latitudeSine=latitude*(1.0-latitude*latitude/6.0);
+        float latitudeCosine=sqrt(1.0-latitudeSine*latitudeSine);
+        float3 p=float3(latitudeSine,latitudeCosine*cos(angle),latitudeCosine*sin(angle));
+        float3 gradient;
+        float distance=TransportArcMeters(p,p.x,float3(1,0,0),a,b,radius,gradient);
+        float3 tangent=normalize(cross(p,float3(1,0,0)));
+        float maxCoverageError=0;
+        for(uint skew=0;skew<3;skew++)
+        {
+            float3 dx=gradient/radius;
+            float3 dy=tangent*pow(100.0,(float)skew)/radius;
+            float footprint=radius*length(float2(dot(dx,gradient),dot(dy,gradient)));
+            float coverage=TransportBandCoverage(distance,width,footprint);
+            maxCoverageError=max(maxCoverageError,abs(coverage-0.5));
+        }
+        _Results[w*10+s*2+side]=float4(distance,width*0.5,maxCoverageError,length(gradient));
+    }
+    _Results[30]=float4(TransportBandCoverage(0,100,1000),0.1,
+        TransportBandCoverage(50,100,1000),0.1);
+    _Results[31]=float4(TransportBandCoverage(0,300,1000),0.3,
+        TransportBandCoverage(150,300,1000),0.3);
+    float3 gradient;
+    float3 onArc=float3(0,1,0);
+    _Results[32]=float4(TransportArcMeters(onArc,0,float3(1,0,0),a,b,radius,gradient),
+        TransportArcMeters(onArc,0,float3(1,0,0),b,a,radius,gradient),0,0);
+}

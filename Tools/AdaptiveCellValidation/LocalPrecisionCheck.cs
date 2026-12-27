@@ -47,19 +47,31 @@ public static class LocalPrecisionCheck
         Set(controller,"orbitX",x);Set(controller,"orbitY",y);Set(controller,"orbitZ",z);Set(controller,"orbitW",w);
         Call(controller,"NormalizeDoubleRotation");Call(controller,"PublishOrbitRotation");Call(controller,"UpdateCamera");
     }
-    static double EdgeCentroid(Camera camera,RenderTexture rt,string file=null)
+    static double EdgePosition(Camera camera,RenderTexture rt,string file=null)
     {
         camera.Render();
         var old=RenderTexture.active;RenderTexture.active=rt;
         var tex=new Texture2D(rt.width,rt.height,TextureFormat.RGBA32,false,true);
         tex.ReadPixels(new Rect(0,0,rt.width,rt.height),0,0);tex.Apply();RenderTexture.active=old;
         if(file!=null)File.WriteAllBytes(file,tex.EncodeToPNG());
-        var pixels=tex.GetPixels32();double sum=0,weighted=0;
+        var pixels=tex.GetPixels32();
+        double sum=0;
+        // Integrate the transition from grey road to white ground. A flat image
+        // or the wrong edge orientation must fail rather than yield a centroid.
         for(int y=rt.height/2-4;y<=rt.height/2+4;y++)
-            for(int x=rt.width/2-48;x<rt.width/2+48;x++)
-            {double a=1-pixels[y*rt.width+x].r/255.0;sum+=a;weighted+=a*(x+0.5);}
+        {
+            int row=y*rt.width+rt.width/2;
+            int grey=pixels[row-48].r,white=pixels[row+47].r;
+            Require(white-grey>50,$"Missing 5 m road edge: left={grey}, right={white}");
+            for(int x=-48;x<48;x++)
+            {
+                double coverage=(white-pixels[row+x].r)/(double)(white-grey);
+                // Invert RoadCoverage's smoothstep before measuring geometric displacement.
+                sum+=0.5-Math.Sin(Math.Asin(Math.Max(-1,Math.Min(1,1-2*coverage)))/3);
+            }
+        }
         UnityEngine.Object.DestroyImmediate(tex);
-        Require(sum>2,"blank image in edge measurement");return weighted/sum;
+        return rt.width/2-48+sum/9;
     }
     public static void Run()
     {
@@ -77,7 +89,7 @@ public static class LocalPrecisionCheck
             Drain((IEnumerator)Call(network,"Start"));
             var cache=(AdaptiveCellCache)Get(network,"adaptiveCache");
             var rt=new RenderTexture(1920,1080,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);rt.Create();camera.targetTexture=rt;camera.aspect=1920f/1080;
-            Set(controller,"altitude",18f/1e7f);Call(controller,"UpdateCamera");
+            ((OrbitPreviewController)controller).SetAltitudeMeters(1.14678);
             for(int i=0;i<5;i++)camera.Render();
             var nodes=new AdaptiveCellNode[cache.Capacity];cache.Nodes.GetData(nodes);
             var vertices=new Vector2[cache.Vertices.count];cache.Vertices.GetData(vertices);
@@ -109,35 +121,44 @@ public static class LocalPrecisionCheck
                 }
             }
             Require(found,"internal road not found");
-            Aim(controller,midpoint,tangent);cache.Frozen=true;
-            double first=EdgeCentroid(camera,rt,"Review/precision-start.png");
+            // At 1.15 m altitude the 5 m road fills the whole screen at its centre.
+            // Aim at the physical edge instead, holding lighting and tile colour constant.
+            var material=GameObject.Find("Planet Ray Proxy").GetComponent<Renderer>().sharedMaterial;
+            material.SetFloat("_PlanetAmbientLight",1);
+            material.SetColor("_PlanetSunColor",Color.black);
+            material.SetFloat("_FinalTileSizeMeters",0);
+            material.SetInt("_TransportTierMask",0);
+            double halfWidth=PlanetDetail.GroundRoadWidthsMeters[parent.level-2]*0.5;
+            V edge=(midpoint+V.Cross(tangent,-midpoint).Unit*(halfWidth/PlanetDetail.EarthRadiusMeters)).Unit;
+            Aim(controller,edge,tangent);cache.Frozen=true;
+            double first=EdgePosition(camera,rt,"Review/precision-start.png");
             double expected=10.0*(0.22*Math.PI/180/18)*1080/(2*Math.Tan(Math.PI/6))*0.125;
             double previous=first,maxError=0,minStep=double.MaxValue,maxStep=0;
             for(int i=1;i<=24;i++)
             {
                 Call(controller,"ApplyOrbitDrag",new Vector2(0.125f,0));Call(controller,"UpdateCamera");
-                double measured=EdgeCentroid(camera,rt,i==24?"Review/precision-end.png":null);
+                double measured=EdgePosition(camera,rt,i==24?"Review/precision-end.png":null);
                 double step=measured-previous;minStep=Math.Min(minStep,Math.Abs(step));maxStep=Math.Max(maxStep,Math.Abs(step));
                 maxError=Math.Max(maxError,Math.Abs(Math.Abs(measured-first)-expected*i));
-                Debug.Log($"[LocalPrecision] fixed step={i} centroid={measured:F6} delta={step:F6} expectedMagnitude={expected:F6}");previous=measured;
+                Debug.Log($"[LocalPrecision] fixed step={i} edge={measured:F6} delta={step:F6} expectedMagnitude={expected:F6}");previous=measured;
             }
-            Debug.Log($"[LocalPrecision] fixed zoom=1e7 height={18f/1e7f:G9} depth={parent.level+2} maxCumulativeError={maxError:F6}px minStep={minStep:F6}px maxStep={maxStep:F6}px");
-            Require(minStep>0.02 && maxStep<0.3 && previous>first,
+            Debug.Log($"[LocalPrecision] fixed height=1.14678m depth={parent.level+2} maxCumulativeError={maxError:F6}px minStep={minStep:F6}px maxStep={maxStep:F6}px");
+            Require(maxError<0.05 && minStep>0.02 && maxStep<0.3 && previous>first,
                 "subpixel road motion stalled, reversed, or jumped");
             cache.Frozen=false;for(int i=0;i<5;i++)camera.Render();
-            double liveFirst=EdgeCentroid(camera,rt),livePrevious=liveFirst,liveError=0;
+            double liveFirst=EdgePosition(camera,rt),livePrevious=liveFirst,liveError=0;
             for(int i=1;i<=12;i++)
             {
                 Call(controller,"ApplyOrbitDrag",new Vector2(0.125f,0));Call(controller,"UpdateCamera");
-                double measured=EdgeCentroid(camera,rt);
+                double measured=EdgePosition(camera,rt);
                 double step=measured-livePrevious;
                 liveError=Math.Max(liveError,Math.Abs(Math.Abs(measured-liveFirst)-expected*i));
                 Require(Math.Abs(step)>0.02&&Math.Abs(step)<0.3,"adaptive subpixel jump or stalled frame");
                 Debug.Log($"[LocalPrecision] live step={i} delta={step:F6}");livePrevious=measured;
             }
-            Require(livePrevious>liveFirst,"adaptive cumulative motion reversed or stalled");
+            Require(liveError<0.05 && livePrevious>liveFirst,"adaptive cumulative motion drifted, reversed or stalled");
             Debug.Log($"[LocalPrecision] live maxCumulativeError={liveError:F6}px");
-            var stats=new uint[8];cache.Counters.GetData(stats);
+            var stats=new uint[8];cache.Counters.CopyTo(stats);
             Debug.Log($"[LocalPrecision] adaptive leaves={stats[1]} depth={stats[2]} exhausted={stats[5]} precisionRejects={stats[6]}");
             Require(stats[1]>0&&!errors,"adaptive empty tree or Unity rendering errors");
             cache.Dispose();Require(!errors,"Unity errors during cleanup");Debug.Log("[LocalPrecision] OK");EditorApplication.Exit(0);

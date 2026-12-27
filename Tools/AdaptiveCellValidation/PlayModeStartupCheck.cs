@@ -11,6 +11,8 @@ public static class PlayModeStartupCheck
     const string Prefix = "FinityStartupCheck.";
     static int readyFrame = -1, lastFrame = -1;
     static string lastStatus;
+    static WalkingCheck walk;
+    static System.Collections.IEnumerator vertical;
     static readonly BindingFlags Flags = BindingFlags.NonPublic | BindingFlags.Instance;
     static PlayModeStartupCheck()
     {
@@ -28,11 +30,17 @@ public static class PlayModeStartupCheck
         SessionState.SetBool(Prefix+"failed", false);
         EditorApplication.isPaused = false;
         Application.runInBackground = true;
-        EditorApplication.ExecuteMenuItem("Window/General/Game");
-        var gameView = EditorWindow.GetWindow(typeof(EditorWindow).Assembly.GetType("UnityEditor.GameView"));
-        gameView.Show(); gameView.Focus();
+        if (!Application.isBatchMode)
+        {
+            EditorApplication.ExecuteMenuItem("Window/General/Game");
+            var gameView = EditorWindow.GetWindow(typeof(EditorWindow).Assembly.GetType("UnityEditor.GameView"));
+            gameView.Show();
+            gameView.Focus();
+        }
         Emit("ENTER_PLAY requested; real Editor play loop, not manual Camera.Render");
-        EditorApplication.isPlaying = true;
+        // Allow startup callbacks (especially search indexing) to finish before
+        // the first Play domain reload. Keep log/error capture active while waiting.
+        EditorApplication.delayCall += EditorApplication.EnterPlaymode;
     }
     static void Emit(string text)
     {
@@ -56,6 +64,8 @@ public static class PlayModeStartupCheck
         if(state==PlayModeStateChange.EnteredPlayMode)
         {
             readyFrame=-1; lastFrame=-1; lastStatus=null;
+            walk=null;
+            vertical=null;
             Application.runInBackground=true;
             EditorApplication.isPaused=false;
         }
@@ -86,7 +96,7 @@ public static class PlayModeStartupCheck
         var networkType=assembly.GetType("FinityDemo.SphericalRoadNetwork");
         string status=(string)networkType.GetProperty("Status",BindingFlags.Public|BindingFlags.Static).GetValue(null);
         if(status!=lastStatus) { Emit("frame="+lastFrame+" status="+status);lastStatus=status; }
-        if(readyFrame<0 && (status.StartsWith("GPU cells")||status=="GPU adaptive cells ready"||status=="Independent transport layers + ground cells ready"))readyFrame=lastFrame;
+        if(readyFrame<0 && FinityDemo.SphericalRoadNetwork.Instance!=null)readyFrame=lastFrame;
         if(readyFrame<0)return;
         var cameraObject=GameObject.Find("Orbit Camera");
         var controllerType=assembly.GetType("FinityDemo.OrbitPreviewController");
@@ -94,27 +104,71 @@ public static class PlayModeStartupCheck
         int elapsed=lastFrame-readyFrame;
         if(elapsed>=10 && elapsed<90)
         {
-            float altitude=elapsed<45 ? 1f : 18f/1e7f;
-            controllerType.GetField("altitude",Flags).SetValue(controller,altitude);
+            ((FinityDemo.OrbitPreviewController)controller).SetAltitudeMeters(elapsed<45 ? 637100 : 1.14678);
             if(elapsed<45)
                 controllerType.GetField("orbitRotation",Flags).SetValue(controller,Quaternion.Euler(20f,-55f+elapsed*0.01f,0));
             else
-                controllerType.GetMethod("ApplyOrbitDrag",Flags).Invoke(controller,new object[]{new Vector2(0.125f,0.125f)});
-            if(elapsed==45)Emit("Testing 1e7 zoom with subpixel yaw/pitch drags");
+            {
+                var movementFlags=BindingFlags.Public|BindingFlags.Instance;
+                if(!(bool)controllerType.GetProperty("MovementMode",movementFlags).GetValue(controller))
+                    controllerType.GetMethod("SetMovementMode",movementFlags).Invoke(controller,new object[]{true});
+                controllerType.GetMethod("ApplyMovementLook",movementFlags).Invoke(controller,new object[]{new Vector2(1f,12f)});
+                controllerType.GetMethod("MoveOnSurface",movementFlags).Invoke(controller,new object[]{new Vector2(0,1),1.0/60.0});
+            }
+            if(elapsed==45)Emit("Testing movement mode with mouse-look, vertical clamp and height-scaled WASD");
             controllerType.GetMethod("UpdateCamera",Flags).Invoke(controller,null);
         }
         if(elapsed>=120)
         {
+            try
+            {
+                if(vertical==null)
+                {
+                    var view=(FinityDemo.OrbitPreviewController)controller;
+                    int round=SessionState.GetInt(Prefix+"round",0);
+                    walk ??= new WalkingCheck(view,round);
+                    if(!walk.Advance())return;
+                    Emit("Walked across root boundaries and rebuilt home mesh");
+                    vertical=new VerticalWalkCheck(view,round).Run();
+                }
+                if(vertical.MoveNext())return;
+                Emit("Climbed and descended across a root boundary, verified lower passage and reload");
+                if(SessionState.GetInt(Prefix+"round",0)==0)
+                {
+                    BridgeWalkCheck.Run((FinityDemo.OrbitPreviewController)controller);
+                    TransferWalkCheck.Run((FinityDemo.OrbitPreviewController)controller);
+                }
+            }
+            catch(Exception error)
+            {
+                Debug.LogException(error);
+                Finish(false);
+                return;
+            }
+            controllerType.GetMethod("SetMovementMode",BindingFlags.Public|BindingFlags.Instance).Invoke(controller,new object[]{false});
+            Emit("Returned to orbit; cursorLock="+Cursor.lockState);
             var network=GameObject.Find("Finity Orbit Preview").GetComponent(networkType);
             var cache=networkType.GetField("adaptiveCache",Flags).GetValue(network);
-            cache.GetType().GetField("nextReadback",Flags).SetValue(cache,0f);
             controllerType.GetField("orbitRotation",Flags).SetValue(controller,Quaternion.Euler(21f,-54f,0));
             controllerType.GetMethod("UpdateCamera",Flags).Invoke(controller,null);
-            cache.GetType().GetMethod("UpdateForCamera").Invoke(cache,new object[]{cameraObject.GetComponent<Camera>(),10f});
-            bool pending=(bool)cache.GetType().GetField("readbackPending",Flags).GetValue(cache);
-            Emit("Disposing cache immediately after async stats request; pending="+pending);
+            cache.GetType().GetMethod("UpdateForCamera").Invoke(cache,new object[]{cameraObject.GetComponent<Camera>()});
+            var planet=FinityDemo.SphericalRoadNetwork.Instance.Cells;
+            var sample=planet.GetCell(new FinityDemo.PlanetVector(1,2,3));
+            var signature=new System.Text.StringBuilder().Append(planet.Seed).Append('/').Append(sample.Id);
+            foreach(var v in sample.Vertices)
+                signature.Append('/').Append(BitConverter.DoubleToInt64Bits(v.X))
+                         .Append('/').Append(BitConverter.DoubleToInt64Bits(v.Y))
+                         .Append('/').Append(BitConverter.DoubleToInt64Bits(v.Z));
+            if(SessionState.GetInt(Prefix+"round",0)==0)
+                SessionState.SetString(Prefix+"cell",signature.ToString());
+            else if(SessionState.GetString(Prefix+"cell","")!=signature.ToString())
+                throw new Exception("Cell ID or polygon changed across Play sessions");
+            var point=((FinityDemo.OrbitPreviewController)controller).PositionMeters;
+            var id=planet.GetCellId(point);
             cache.GetType().GetMethod("Dispose").Invoke(cache,null);
-            Emit("120 normal frames after startup; async GPU counters live; leaving Play");
+            if(planet.GetCellId(point)!=id || ((FinityDemo.AdaptiveCellCache)cache).Nodes.IsValid())
+                throw new Exception("Query or buffer lifetime failed");
+            Emit("120 normal frames after startup; query survived GPU disposal; leaving Play");
             EditorApplication.ExitPlaymode();
         }
     }

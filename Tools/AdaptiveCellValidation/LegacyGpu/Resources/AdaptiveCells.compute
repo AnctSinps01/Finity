@@ -12,9 +12,9 @@ RWStructuredBuffer<int> _Counters;
 RWStructuredBuffer<uint> _FreeBlocks;
 RWStructuredBuffer<float2> _DomainLow;
 StructuredBuffer<float4> _ChartCamera;
-float _CameraAltitude;
+float _CameraAltitude, _ProjectedAspectLimit;
 int _RootCount, _Capacity, _Level, _MaxLevels, _Seed;
-float3 _CameraPosition, _CameraRight, _CameraUp, _CameraForward;
+float3 _CameraPosition, _CameraRight, _CameraUp, _CameraForward, _CameraRadial;
 float4 _Projection; // tanHalfFov, aspect, width, height
 float4 _Thresholds; // split pixel area, merge pixel area, planet radius, near
 
@@ -40,6 +40,12 @@ float ClipSide(float3 v, uint side)
     float3 normal=float3(dot(_CameraPosition,_CameraRight),dot(_CameraPosition,_CameraUp),dot(_CameraPosition,_CameraForward));
     return dot(normal,v)+dot(_CameraPosition,_CameraPosition)-_Thresholds.z*_Thresholds.z;
 }
+float SchedulingArea(float area,float2 minimum,float2 maximum)
+{
+    if(_ProjectedAspectLimit<=0)return area;
+    float span=max(maximum.x-minimum.x,maximum.y-minimum.y);
+    return max(area,span*span/_ProjectedAspectLimit);
+}
 float NearScreenArea(uint index,AdaptiveNode node)
 {
     uint frame=node.links.w*3u;
@@ -47,29 +53,37 @@ float NearScreenArea(uint index,AdaptiveNode node)
     float4 cameraQ=_ChartCamera[node.links.w*2u];
     float d=_ChartCamera[node.links.w*2u+1u].x;
     if(d<0.25) return 0;
-    float2 polygon[PROJECT_CAPACITY],scratch[PROJECT_CAPACITY];
+    float3 polygon[PROJECT_CAPACITY],scratch[PROJECT_CAPACITY];
     int count=(int)node.state.w;
     precise float2 originHi=node.domain.xy-cameraQ.xy;
     precise float2 originLo=_DomainLow[index]-cameraQ.zw;
-    float tx=_CameraAltitude*_Projection.x*_Projection.y,ty=_CameraAltitude*_Projection.x;
+    float2 relativeCenter=originHi+originLo;
+    float3 centerTangent=u*relativeCenter.x+v*relativeCenter.y;
+    centerTangent-=_CameraRadial*dot(centerTangent,_CameraRadial);
+    centerTangent*=(_Thresholds.z*d);
+    float bound=4.0*_Thresholds.z*node.domain.z/max(d*d,0.01);
+    float horizon=sqrt(_CameraAltitude*(2.0*_Thresholds.z+_CameraAltitude));
+    if(length(centerTangent)-bound>horizon*1.05)return 0;
     [loop] for(int k=0;k<count;k++)
     {
         float2 p=_Vertices[index*ADAPTIVE_CAPACITY+k];
         float2 q=originHi+(originLo+node.domain.z*p);
-        float denominator=max(0.01,1.0/d+dot(u,-_CameraForward)*q.x+dot(v,-_CameraForward)*q.y);
+        float denominator=max(0.01,1.0/d+dot(u,_CameraRadial)*q.x+dot(v,_CameraRadial)*q.y);
         float3 tangent=(u*q.x+v*q.y)*(_Thresholds.z/denominator);
-        polygon[k]=float2(dot(tangent,_CameraRight),dot(tangent,_CameraUp));
+        tangent-=_CameraRadial*dot(tangent,_CameraRadial);
+        float3 delta=tangent-_CameraRadial*_CameraAltitude;
+        polygon[k]=float3(dot(delta,_CameraRight),dot(delta,_CameraUp),dot(delta,_CameraForward));
     }
-    [loop] for(uint side=0;side<4;side++)
+    [loop] for(uint side=0;side<5;side++)
     {
         if(count<3) return 0;
         int outCount=0;
-        float2 previous=polygon[count-1];
-        float previousSide=side==0?previous.x+tx:side==1?tx-previous.x:side==2?previous.y+ty:ty-previous.y;
+        float3 previous=polygon[count-1];
+        float previousSide=ClipSide(previous,side);
         [loop] for(int k=0;k<count;k++)
         {
-            float2 current=polygon[k];
-            float currentSide=side==0?current.x+tx:side==1?tx-current.x:side==2?current.y+ty:ty-current.y;
+            float3 current=polygon[k];
+            float currentSide=ClipSide(current,side);
             if((currentSide>=0)!=(previousSide>=0))
             {
                 if(outCount>=PROJECT_CAPACITY) return _Projection.z*_Projection.w;
@@ -87,14 +101,18 @@ float NearScreenArea(uint index,AdaptiveNode node)
     }
     if(count<3) return 0;
     float area=0;
-    float2 previous=polygon[count-1]/float2(tx,ty);
+    float tx=_Projection.x*_Projection.y,ty=_Projection.x;
+    float2 screenScale=0.5*_Projection.zw/float2(tx,ty);
+    float2 minimum=1e20,maximum=-1e20;
+    float2 previous=polygon[count-1].xy/polygon[count-1].z;
     [loop] for(int k=0;k<count;k++)
     {
-        float2 current=polygon[k]/float2(tx,ty);
+        float2 current=polygon[k].xy/polygon[k].z;
+        float2 pixel=current*screenScale;minimum=min(minimum,pixel);maximum=max(maximum,pixel);
         area+=previous.x*current.y-current.x*previous.y;
         previous=current;
     }
-    return abs(area)*0.125*_Projection.z*_Projection.w*1.05;
+    return SchedulingArea(abs(area)*0.125/(tx*ty)*_Projection.z*_Projection.w*1.05,minimum,maximum);
 }
 float ScreenArea(uint index,AdaptiveNode node)
 {
@@ -123,22 +141,9 @@ float ScreenArea(uint index,AdaptiveNode node)
         {
             float2 q=node.domain.xy+node.domain.z*lerp(a,b,sampleIndex*0.5);
             float3 worldDirection=normalize(n+q.x*u+q.y*v);
-            float cameraRadius=length(_CameraPosition);
-            float altitude=cameraRadius-_Thresholds.z;
-            if(altitude < _Thresholds.z*0.01)
-            {
-                // In the tiny near-ground viewport, estimate on the nadir tangent
-                // plane. This avoids chord sag hiding a coarse cell whose interior
-                // contains the whole viewport while all its vertices are occluded.
-                float denominator=dot(worldDirection,_CameraPosition/cameraRadius);
-                float3 tangentOffset=worldDirection*(_Thresholds.z/max(denominator,0.01))-_CameraPosition;
-                projected[count++]=float3(dot(tangentOffset,_CameraRight),dot(tangentOffset,_CameraUp),dot(tangentOffset,_CameraForward));
-            }
-            else
-            {
-                float3 delta=worldDirection*_Thresholds.z-_CameraPosition;
-                projected[count++]=float3(dot(delta,_CameraRight),dot(delta,_CameraUp),dot(delta,_CameraForward));
-            }
+            // Low altitudes already returned through NearScreenArea.
+            float3 delta=worldDirection*_Thresholds.z-_CameraPosition;
+            projected[count++]=float3(dot(delta,_CameraRight),dot(delta,_CameraUp),dot(delta,_CameraForward));
         }
     }
     [loop] for(uint side=0;side<6;side++)
@@ -166,15 +171,18 @@ float ScreenArea(uint index,AdaptiveNode node)
     }
     if(count<3)return 0;
     float area=0;
+    float2 screenScale=0.5*_Projection.zw/float2(tx,ty);
+    float2 minimum=1e20,maximum=-1e20;
     float2 previous=projected[count-1].xy/projected[count-1].z;
     [loop] for(int k=0;k<count;k++)
     {
         float2 current=projected[k].xy/projected[k].z;
+        float2 pixel=current*screenScale;minimum=min(minimum,pixel);maximum=max(maximum,pixel);
         area+=previous.x*current.y-current.x*previous.y;
         previous=current;
     }
     // Small safety margin for the curved arc between samples.
-    return abs(area)*0.5/(tx*ty)*0.25*_Projection.z*_Projection.w*1.05;
+    return SchedulingArea(abs(area)*0.5/(tx*ty)*0.25*_Projection.z*_Projection.w*1.05,minimum,maximum);
 }
 
 bool AllocateBlock(out uint block)

@@ -1,4 +1,6 @@
+using System;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace FinityDemo
 {
@@ -21,13 +23,10 @@ namespace FinityDemo
                 name = "Analytic Planet Material",
                 hideFlags = HideFlags.DontSave
             };
-            material.SetFloat("_PlanetRadius", OrbitPreviewController.PlanetRadius);
 
             var cameraObject = new GameObject("Orbit Camera");
             cameraObject.tag = "MainCamera";
             var camera = cameraObject.AddComponent<Camera>();
-            camera.nearClipPlane = 0.02f;
-            camera.farClipPlane = 1000000f;
             camera.fieldOfView = 60f;
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = Color.black;
@@ -40,8 +39,10 @@ namespace FinityDemo
             proxy.GetComponent<Renderer>().enabled = false; // Enabled after all GPU buffers are bound.
             proxy.transform.SetParent(cameraObject.transform, false);
 
+            var sky = new GameObject("Planet Light Frame");
+            sky.transform.SetParent(root.transform, false);
             var sunObject = new GameObject("Preview Sun");
-            sunObject.transform.SetParent(root.transform, false);
+            sunObject.transform.SetParent(sky.transform, false);
             sunObject.transform.rotation = Quaternion.Euler(35f, -30f, 0f);
             var sun = sunObject.AddComponent<Light>();
             sun.type = LightType.Directional;
@@ -57,76 +58,394 @@ namespace FinityDemo
         }
     }
 
-    sealed class OrbitPreviewController : MonoBehaviour
+    public sealed class OrbitPreviewController : MonoBehaviour
     {
-        public const float PlanetRadius = 10f;
+        const double InitialHeight = 1.8 * PlanetDetail.EarthRadiusMeters;
+        const double MinHeight = InitialHeight / 1e7;
+        const double MaxHeight = PlanetDetail.EarthRadiusMeters * 1e16;
         public static OrbitPreviewController Instance { get; private set; }
-        public float Altitude => altitude;
-        public double AltitudeMeters => altitude * (PlanetDetail.EarthRadiusMeters / PlanetRadius);
+        public double AltitudeMeters { get; private set; } = InitialHeight;
+        public PlanetSpace Space { get; private set; }
+        public PlanetVector PositionMeters => Normal * (PlanetDetail.EarthRadiusMeters + AltitudeMeters);
+        public PlanetVector Normal { get; private set; }
+        public PlanetVector Right { get; private set; }
+        public PlanetVector Up { get; private set; }
+        public PlanetVector Forward { get; private set; }
 
-        const float MinAltitude = 18f / 1e7f;
-        const float MaxAltitude = 1e17f;
         const float DegreesPerPixel = 0.22f;
         const float WheelExponent = 0.18f;
+        const double MovementSpeedPerAltitude = 1.0;
 
         // Same initial view as latitude 20°, longitude -35°; no geographic up lock.
         Quaternion orbitRotation = Quaternion.Euler(20f, -55f, 0f);
         Quaternion publishedOrbitRotation;
         double orbitX, orbitY, orbitZ, orbitW = 1.0;
         bool doubleRotationInitialized;
-        float altitude = 18f;
+        bool movementMode;
+        public PlanetWalker Walker { get; private set; }
+        public RampSite Ramp { get; private set; }
+        public BridgeStream Viaducts { get; private set; }
+        PlanetVector radial, heading;
+        double movementPitchDegrees = -90.0;
+        bool movementLookPaused;
+        CursorLockMode previousCursorLockState;
+        bool previousCursorVisible;
         Vector3 previousMouse;
         bool dragging;
         Camera viewCamera;
         Transform proxy;
-        Transform sun;
+        Light sun;
+        PlanetVector lightFrameOrigin;
 
         void Awake()
         {
             Instance = this;
             viewCamera = GetComponent<Camera>();
             proxy = transform.Find("Planet Ray Proxy");
-            sun = GameObject.Find("Preview Sun")?.transform;
+            sun = GameObject.Find("Preview Sun")?.GetComponent<Light>();
             UpdateCamera();
         }
 
         void Update()
         {
-            if (Input.GetMouseButtonDown(0))
+            if (movementMode)
             {
-                previousMouse = Input.mousePosition;
-                dragging = true;
-            }
-            if (Input.GetMouseButtonUp(0)) dragging = false;
+                if (Input.GetKeyDown(KeyCode.Escape))
+                    PauseMovementLook();
+                else if (movementLookPaused && Input.GetMouseButtonDown(0) && !PointerOverControls())
+                    ResumeMovementLook();
 
-            if (dragging && Input.GetMouseButton(0))
+                if (!movementLookPaused)
+                {
+                    Vector2 mouseDelta = new Vector2(Input.GetAxisRaw("Mouse X"), Input.GetAxisRaw("Mouse Y")) * 10f;
+                    ApplyMovementLook(mouseDelta);
+                    Vector2 move = new Vector2(
+                        (Input.GetKey(KeyCode.D) ? 1f : 0f) - (Input.GetKey(KeyCode.A) ? 1f : 0f),
+                        (Input.GetKey(KeyCode.W) ? 1f : 0f) - (Input.GetKey(KeyCode.S) ? 1f : 0f));
+                    if (move.sqrMagnitude > 1f) move.Normalize();
+                    MoveOnSurface(move, Time.deltaTime);
+                }
+            }
+            else
             {
-                Vector3 mouse = Input.mousePosition;
-                Vector3 delta = mouse - previousMouse;
-                previousMouse = mouse;
-                ApplyOrbitDrag(new Vector2(delta.x, delta.y));
+                if (Input.GetMouseButtonDown(0) && !PointerOverControls())
+                {
+                    previousMouse = Input.mousePosition;
+                    dragging = true;
+                }
+                if (Input.GetMouseButtonUp(0)) dragging = false;
+
+                if (dragging && Input.GetMouseButton(0))
+                {
+                    Vector3 mouse = Input.mousePosition;
+                    Vector3 delta = mouse - previousMouse;
+                    previousMouse = mouse;
+                    ApplyOrbitDrag(new Vector2(delta.x, delta.y));
+                }
             }
 
             float wheel = Input.mouseScrollDelta.y;
-            if (Mathf.Abs(wheel) > 0.001f)
-                altitude = Mathf.Clamp(altitude * Mathf.Exp(-wheel * WheelExponent), MinAltitude, MaxAltitude);
+            if (Walker == null && Mathf.Abs(wheel) > 0.001f)
+                AltitudeMeters = Math.Clamp(AltitudeMeters * Math.Exp(-wheel * WheelExponent), MinHeight, MaxHeight);
 
             UpdateCamera();
+        }
+
+        public void SetAltitudeMeters(double meters)
+        {
+            if (double.IsNaN(meters) || double.IsInfinity(meters)) throw new ArgumentOutOfRangeException(nameof(meters));
+            StopWalking();
+            AltitudeMeters = Math.Clamp(meters, MinHeight, MaxHeight);
+            UpdateCamera();
+        }
+
+        void PauseMovementLook()
+        {
+            movementLookPaused = true;
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+
+        void ResumeMovementLook()
+        {
+            movementLookPaused = false;
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+
+        public bool MovementMode => movementMode;
+
+        public void StartRampWalk()
+        {
+            var world = SphericalRoadNetwork.Instance;
+            if (world == null) throw new InvalidOperationException("Ground partition is not ready");
+            var site = RampSite.Locate(world.Cells);
+            StopWalking();
+            SetMovementMode(true);
+            radial = site.SurfacePoint(0,-34).Unit;
+            heading = Tangent(site.Forward,radial);
+            movementPitchDegrees = -3;
+            Walker = new PlanetWalker(world.Cells,Space,radial);
+            Ramp = new RampSite(world.Cells,site,Walker,Space);
+            Physics.SyncTransforms();
+            ReadWalker();
+            ResumeMovementLook();
+            UpdateCamera();
+        }
+
+        public void StartBridgeWalk(BridgeArc arc,double station,double across=0,bool below=false)
+        {
+            StopWalking();
+            SetMovementMode(true);
+            radial = arc.Point(station,across).Unit;
+            heading = arc.Right.Cross(radial).Unit;
+            movementPitchDegrees = below ? 24 : -5;
+            double height = below ? 0 : arc.Height;
+            Space.Follow(radial);
+            FollowBridges(radial*(PlanetDetail.EarthRadiusMeters+height));
+            Walker = new PlanetWalker(SphericalRoadNetwork.Instance.Cells,Space,radial,height);
+            ReadWalker();
+            ResumeMovementLook();
+            UpdateCamera();
+        }
+
+        public void VisitTransfer(bool survey=false)
+        {
+            var world=SphericalRoadNetwork.Instance;
+            var site=world.Bridges.Transfer.Frame;
+            StopWalking();
+            SetMovementMode(true);
+            var eye=site.ToGlobal(survey ? new Vector3(290,165,-65) : new Vector3(-TransferPier.Lane,0,-24));
+            radial=eye.Unit;
+            heading=Tangent(survey ? site.ToGlobal(Vector3.up*150)-eye : site.Forward,radial);
+            movementPitchDegrees=survey ? -3 : 2;
+            AltitudeMeters=eye.Length-PlanetDetail.EarthRadiusMeters;
+            Space.Follow(radial);
+            FollowBridges(eye);
+            if(!survey)
+            {
+                Walker=new PlanetWalker(world.Cells,Space,radial);
+                ReadWalker();
+            }
+            ResumeMovementLook();
+            UpdateCamera();
+        }
+
+        public void VisitBridge(int tier,bool below=false)
+        {
+            var (arc,s) = SphericalRoadNetwork.Instance.Bridges.Crossing(tier);
+            double entry = s-(below ? 155 : 390);
+            if (tier==0 && !below) entry = Math.Round(entry/1000)*1000-9;
+            StartBridgeWalk(arc,entry,below ? 0 : arc.Width*0.5-7,below);
+        }
+
+        public void VisitBend()
+        {
+            var arc = SphericalRoadNetwork.Instance.Bridges.Crossing(0).arc;
+            var corner = arc.Corners[3];
+            StartBridgeWalk(arc,arc.Length-corner.Trim-corner.Run-8,arc.Width*0.5-3);
+        }
+
+        public void SurveyBridge(bool junction)
+        {
+            var (arc,s) = SphericalRoadNetwork.Instance.Bridges.Crossing(junction ? 0 : 2);
+            if (junction) s = arc.Length;
+            var target = arc.Point(s);
+            var eye = arc.Point(s-490,junction ? 240 : -390,junction ? 490 : 255);
+            StopWalking();
+            SetMovementMode(true);
+            AltitudeMeters = eye.Length-PlanetDetail.EarthRadiusMeters;
+            radial = eye.Unit;
+            heading = Tangent(target-eye,radial);
+            movementPitchDegrees = Math.Asin((target-eye).Unit.Dot(radial))*180/Math.PI;
+            ResumeMovementLook();
+            UpdateCamera();
+        }
+
+        void FollowBridges(PlanetVector position)
+        {
+            var world = SphericalRoadNetwork.Instance;
+            if (!Application.isPlaying || world==null || proxy==null) return;
+            Viaducts ??= new BridgeStream(world.Bridges,Space,proxy.GetComponent<Renderer>().sharedMaterial);
+            Viaducts.Follow(position);
+        }
+
+        public void SetWalking(bool enabled)
+        {
+            if (enabled == (Walker != null)) return;
+            if (enabled)
+            {
+                var world = SphericalRoadNetwork.Instance;
+                if (world == null) throw new InvalidOperationException("Ground partition is not ready");
+                SetMovementMode(true);
+                movementPitchDegrees = -12;
+                Walker = new PlanetWalker(world.Cells,Space,radial);
+                ReadWalker();
+            }
+            else StopWalking();
+            ResumeMovementLook();
+            UpdateCamera();
+        }
+
+        void ReadWalker()
+        {
+            FollowBridges(Walker.Feet);
+            radial = Walker.Feet.Unit;
+            heading = Tangent(heading,radial);
+            AltitudeMeters = Walker.Feet.Length - PlanetDetail.EarthRadiusMeters + PlanetWalker.EyeHeight;
+        }
+
+        void StopWalking()
+        {
+            Ramp?.Dispose();
+            Ramp = null;
+            Walker?.Dispose();
+            Walker = null;
+        }
+
+        public void SetMovementMode(bool enabled)
+        {
+            if (movementMode == enabled) return;
+            dragging = false;
+            previousMouse = Input.mousePosition;
+            if (enabled)
+            {
+                previousCursorLockState = Cursor.lockState;
+                previousCursorVisible = Cursor.visible;
+                movementLookPaused = false;
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+                ReadFrame(out _, out heading, out var forward);
+                radial = forward * -1;
+                movementPitchDegrees = -90;
+            }
+            else
+            {
+                StopWalking();
+                var right = radial.Cross(heading).Unit;
+                SetDoubleRotationFromFrame(right.X, right.Y, right.Z, heading.X, heading.Y, heading.Z,
+                    -radial.X, -radial.Y, -radial.Z);
+                movementLookPaused = false;
+                Cursor.lockState = previousCursorLockState;
+                Cursor.visible = previousCursorVisible;
+            }
+            movementMode = enabled;
+            UpdateCamera();
+        }
+
+        public void ApplyMovementLook(Vector2 delta)
+        {
+            if (!movementMode) return;
+            double yaw = delta.x * DegreesPerPixel * (Math.PI / 180.0);
+            heading = Tangent(heading.Rotated(radial, Math.Sin(yaw), Math.Cos(yaw)), radial);
+            movementPitchDegrees = Math.Max(-90, Math.Min(90, movementPitchDegrees + delta.y * DegreesPerPixel));
+        }
+
+        static PlanetVector Tangent(PlanetVector v, PlanetVector normal) => (v - normal * v.Dot(normal)).Unit;
+
+        public void MoveOnSurface(Vector2 input, double deltaTime)
+        {
+            if (!movementMode || deltaTime <= 0) return;
+            if (Walker != null)
+            {
+                Walker.Step(heading,input,(float)deltaTime);
+                ReadWalker();
+                return;
+            }
+            double x = input.x, z = input.y;
+            double length = Math.Sqrt(x*x + z*z);
+            if (length == 0) return;
+            var direction = (radial.Cross(heading) * x + heading * z).Unit;
+            double distance = AltitudeMeters * MovementSpeedPerAltitude * deltaTime * Math.Min(1, length);
+            double angle = distance / (PlanetDetail.EarthRadiusMeters + AltitudeMeters);
+            double sin = Math.Sin(angle), cos = Math.Cos(angle);
+            var axis = radial.Cross(direction).Unit;
+            radial = (radial * cos + direction * sin).Unit;
+            heading = Tangent(heading.Rotated(axis, sin, cos), radial);
+        }
+
+        public void GetRadial(out double x, out double y, out double z)
+        {
+            var n = radial;
+            if (!movementMode)
+            {
+                ReadFrame(out _, out _, out var forward);
+                n = forward * -1;
+            }
+            x = n.X; y = n.Y; z = n.Z;
         }
 
         void ApplyOrbitDrag(Vector2 delta)
         {
             SyncDoubleRotation();
-            float sensitivity = DegreesPerPixel * Mathf.Min(altitude / 18f, 50f);
-            double halfRadiansPerPixel = sensitivity * (System.Math.PI / 360.0);
+            double sensitivity = DegreesPerPixel * Math.Min(AltitudeMeters / InitialHeight, 50);
+            double halfRadiansPerPixel = sensitivity * (Math.PI / 360.0);
             double yaw = delta.x * halfRadiansPerPixel;
             double pitch = -delta.y * halfRadiansPerPixel;
             // Right multiplication rotates in the current camera frame: yaw, then pitch.
             // Sin retains tiny rotations even when Cos rounds to one.
-            MultiplyOrbit(0.0, System.Math.Sin(yaw), 0.0, System.Math.Cos(yaw));
-            MultiplyOrbit(System.Math.Sin(pitch), 0.0, 0.0, System.Math.Cos(pitch));
+            MultiplyOrbit(0.0, Math.Sin(yaw), 0.0, Math.Cos(yaw));
+            MultiplyOrbit(Math.Sin(pitch), 0.0, 0.0, Math.Cos(pitch));
             NormalizeDoubleRotation();
             PublishOrbitRotation();
+        }
+
+        void ReadFrame(out PlanetVector right, out PlanetVector up, out PlanetVector forward)
+        {
+            if (movementMode)
+            {
+                double pitch = movementPitchDegrees * (Math.PI / 180);
+                right = radial.Cross(heading).Unit;
+                forward = heading * Math.Cos(pitch) + radial * Math.Sin(pitch);
+                up = forward.Cross(right).Unit;
+                return;
+            }
+            SyncDoubleRotation();
+            right = new PlanetVector(1 - 2*(orbitY*orbitY + orbitZ*orbitZ),
+                2*(orbitX*orbitY + orbitZ*orbitW), 2*(orbitX*orbitZ - orbitY*orbitW));
+            up = new PlanetVector(2*(orbitX*orbitY - orbitZ*orbitW),
+                1 - 2*(orbitX*orbitX + orbitZ*orbitZ), 2*(orbitY*orbitZ + orbitX*orbitW));
+            forward = right.Cross(up).Unit;
+        }
+
+        void SetDoubleRotationFromFrame(double rx, double ry, double rz,
+            double ux, double uy, double uz, double fx, double fy, double fz)
+        {
+            FrameToQuaternion(rx, ry, rz, ux, uy, uz, fx, fy, fz,
+                out orbitX, out orbitY, out orbitZ, out orbitW);
+            NormalizeDoubleRotation();
+            doubleRotationInitialized = true;
+            PublishOrbitRotation();
+        }
+
+        static void FrameToQuaternion(double rx, double ry, double rz,
+            double ux, double uy, double uz, double fx, double fy, double fz,
+            out double x, out double y, out double z, out double w)
+        {
+            double m00 = rx, m01 = ux, m02 = fx;
+            double m10 = ry, m11 = uy, m12 = fy;
+            double m20 = rz, m21 = uz, m22 = fz;
+            double trace = m00 + m11 + m22;
+            if (trace > 0.0)
+            {
+                double s = Math.Sqrt(trace + 1.0) * 2.0;
+                w = 0.25 * s; x = (m21 - m12) / s; y = (m02 - m20) / s; z = (m10 - m01) / s;
+            }
+            else if (m00 > m11 && m00 > m22)
+            {
+                double s = Math.Sqrt(1.0 + m00 - m11 - m22) * 2.0;
+                w = (m21 - m12) / s; x = 0.25 * s; y = (m01 + m10) / s; z = (m02 + m20) / s;
+            }
+            else if (m11 > m22)
+            {
+                double s = Math.Sqrt(1.0 + m11 - m00 - m22) * 2.0;
+                w = (m02 - m20) / s; x = (m01 + m10) / s; y = 0.25 * s; z = (m12 + m21) / s;
+            }
+            else
+            {
+                double s = Math.Sqrt(1.0 + m22 - m00 - m11) * 2.0;
+                w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s;
+            }
         }
 
         void MultiplyOrbit(double x, double y, double z, double w)
@@ -143,7 +462,7 @@ namespace FinityDemo
 
         void NormalizeDoubleRotation()
         {
-            double length = System.Math.Sqrt(orbitX * orbitX + orbitY * orbitY
+            double length = Math.Sqrt(orbitX * orbitX + orbitY * orbitY
                 + orbitZ * orbitZ + orbitW * orbitW);
             if (length == 0.0)
             {
@@ -187,65 +506,62 @@ namespace FinityDemo
             out double ux, out double uy, out double uz,
             out double fx, out double fy, out double fz)
         {
-            SyncDoubleRotation();
-            rx = 1.0 - 2.0 * (orbitY * orbitY + orbitZ * orbitZ);
-            ry = 2.0 * (orbitX * orbitY + orbitZ * orbitW);
-            rz = 2.0 * (orbitX * orbitZ - orbitY * orbitW);
-            ux = 2.0 * (orbitX * orbitY - orbitZ * orbitW);
-            uy = 1.0 - 2.0 * (orbitX * orbitX + orbitZ * orbitZ);
-            uz = 2.0 * (orbitY * orbitZ + orbitX * orbitW);
-            fx = 2.0 * (orbitX * orbitZ + orbitY * orbitW);
-            fy = 2.0 * (orbitY * orbitZ - orbitX * orbitW);
-            fz = 1.0 - 2.0 * (orbitX * orbitX + orbitY * orbitY);
+            ReadFrame(out var r, out var u, out var f);
+            rx = r.X; ry = r.Y; rz = r.Z;
+            ux = u.X; uy = u.Y; uz = u.Z;
+            fx = f.X; fy = f.Y; fz = f.Z;
         }
 
         void UpdateCamera()
         {
-            GetFrame(out double rx, out double ry, out double rz,
-                out double ux, out double uy, out double uz,
-                out double fx, out double fy, out double fz);
-            // The transform is only a float proxy; rendering uses the double frame below.
-            double distance = (double)PlanetRadius + altitude;
-            transform.SetPositionAndRotation(new Vector3((float)(-fx * distance),
-                (float)(-fy * distance), (float)(-fz * distance)), orbitRotation);
+            ReadFrame(out var right, out var up, out var forward);
+            Right = right; Up = up; Forward = forward;
+            Normal = movementMode ? radial : forward * -1;
+            if (Space == null) Space = new PlanetSpace(Normal, movementMode ? heading : up);
+            else Space.Follow(Normal);
+            FollowBridges(PositionMeters);
+            var frame = Space.Frame;
+            transform.SetPositionAndRotation(frame.ToLocal(PositionMeters),
+                Quaternion.LookRotation(frame.ToLocalDirection(forward), frame.ToLocalDirection(up)));
 
             if (viewCamera == null || proxy == null) return;
-            viewCamera.nearClipPlane = Mathf.Max(0.000001f, Mathf.Min(0.02f, altitude * 0.1f));
-            viewCamera.farClipPlane = Mathf.Max(1000f, Mathf.Min(MaxAltitude, PlanetRadius + altitude + 100f));
+            float height = (float)AltitudeMeters;
+            // A person standing on the 300 m deck still needs centimetre near clipping.
+            viewCamera.nearClipPlane = Mathf.Max(0.03f, (height - 1000f) * 0.01f);
+            viewCamera.farClipPlane = height * 1.1f + (float)(2 * PlanetDetail.EarthRadiusMeters);
+            float tan = Mathf.Tan(viewCamera.fieldOfView * Mathf.Deg2Rad * 0.5f);
+            float distance = Mathf.Max(1, 2 * viewCamera.nearClipPlane);
+            proxy.localPosition = Vector3.forward * distance;
+            proxy.localScale = new Vector3(2 * distance * tan * viewCamera.aspect, 2 * distance * tan, 1);
 
-            float tanHalfFov = Mathf.Tan(viewCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
-            float proxyDistance = 1f;
-            proxy.localPosition = Vector3.forward * proxyDistance;
-            proxy.localScale = new Vector3(2f * proxyDistance * tanHalfFov * viewCamera.aspect,
-                2f * proxyDistance * tanHalfFov, 1f);
-
-            Shader.SetGlobalFloat("_PlanetAltitude", altitude);
-            Shader.SetGlobalFloat("_PlanetAltitudeMeters", altitude * (float)(PlanetDetail.EarthRadiusMeters / PlanetRadius));
-            Shader.SetGlobalFloat("_PlanetTanHalfFov", tanHalfFov);
-            Shader.SetGlobalFloat("_PlanetAspect", viewCamera.aspect);
-            Shader.SetGlobalVector("_PlanetCameraRight", new Vector3((float)rx, (float)ry, (float)rz));
-            Shader.SetGlobalVector("_PlanetCameraUp", new Vector3((float)ux, (float)uy, (float)uz));
-            Shader.SetGlobalVector("_PlanetCameraForward", new Vector3((float)fx, (float)fy, (float)fz));
-            Shader.SetGlobalVector("_PlanetCameraForwardLo", new Vector3(
-                (float)(fx - (double)(float)fx), (float)(fy - (double)(float)fy),
-                (float)(fz - (double)(float)fz)));
-            Shader.SetGlobalVector("_PlanetCameraRightLo", new Vector3(
-                (float)(rx - (double)(float)rx), (float)(ry - (double)(float)ry),
-                (float)(rz - (double)(float)rz)));
-            Shader.SetGlobalVector("_PlanetCameraUpLo", new Vector3(
-                (float)(ux - (double)(float)ux), (float)(uy - (double)(float)uy),
-                (float)(uz - (double)(float)uz)));
-            Shader.SetGlobalVector("_PlanetCameraForwardLo", new Vector3(
-                (float)(fx - (double)(float)fx), (float)(fy - (double)(float)fy),
-                (float)(fz - (double)(float)fz)));
             if (sun != null)
             {
-                var light = sun.GetComponent<Light>();
-                Shader.SetGlobalVector("_PlanetLightDirection", -sun.forward);
-                Color direct = light != null && light.enabled ? light.color * light.intensity : Color.black;
-                Shader.SetGlobalColor("_PlanetSunColor", direct);
+                // The sun's local rotation stays in planetary axes when the tangent frame changes.
+                if ((frame.Origin - lightFrameOrigin).LengthSquared != 0)
+                {
+                    sun.transform.parent.rotation = Quaternion.Inverse(frame.Rotation);
+                    lightFrameOrigin = frame.Origin;
+                }
+                var direction = sun.transform.localRotation * Vector3.back;
+                Shader.SetGlobalVector("_PlanetLightDirection", direction);
+                Ramp?.UpdateSun(direction);
+                Viaducts?.UpdateSun(direction);
+                Shader.SetGlobalColor("_PlanetSunColor", sun.enabled ? sun.color * sun.intensity : Color.black);
             }
             Shader.SetGlobalFloat("_PlanetAmbientLight", 0.08f);
+        }
+
+        void OnDisable()
+        {
+            StopWalking();
+            Viaducts?.Dispose();
+            Viaducts = null;
+            dragging = false;
+            if (movementMode)
+            {
+                Cursor.lockState = previousCursorLockState;
+                Cursor.visible = previousCursorVisible;
+            }
         }
 
         void OnDestroy()
@@ -253,12 +569,57 @@ namespace FinityDemo
             if (Instance == this) Instance = null;
         }
 
+        bool PointerOverControls()
+        {
+            Vector3 mouse = Input.mousePosition;
+            return mouse.x >= 12f && mouse.x <= 442f && Screen.height - mouse.y >= 12f
+                && Screen.height - mouse.y <= 196f;
+        }
+
         void OnGUI()
         {
-            GUILayout.BeginArea(new Rect(12f, 12f, 380f, 76f), GUI.skin.box);
-            GUILayout.Label("Finity | Spherical orbit preview");
-            GUILayout.Label($"Altitude: {AltitudeMeters:N1} m | Left-drag: orbit | Wheel: exponential zoom");
-            GUILayout.Label(SphericalRoadNetwork.Status);
+            GUILayout.BeginArea(new Rect(12f, 12f, 430f, 184f), GUI.skin.box);
+            GUILayout.Label("Finity | Spherical preview");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(movementMode ? "Orbit mode" : "Movement mode"))
+                SetMovementMode(!movementMode);
+            GUI.enabled = SphericalRoadNetwork.Instance != null;
+            if (GUILayout.Button(Walker == null ? "Walk here" : "Free movement"))
+                SetWalking(Walker == null);
+            if (GUILayout.Button(Ramp == null ? "Ramp walk" : "Restart ramp"))
+                StartRampWalk();
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("100 m")) VisitBridge(2);
+            if (GUILayout.Button("200 m")) VisitBridge(1);
+            if (GUILayout.Button("300 m")) VisitBridge(0);
+            if (GUILayout.Button("Below")) VisitBridge(2,true);
+            if (GUILayout.Button("Crossing")) SurveyBridge(false);
+            if (GUILayout.Button("Junction")) SurveyBridge(true);
+            if (GUILayout.Button("Bend")) VisitBend();
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GUI.enabled = SphericalRoadNetwork.Instance?.Bridges.Transfer!=null;
+            if (GUILayout.Button("Transfer 02   |   Ground entrance")) VisitTransfer();
+            if (GUILayout.Button("Tower view")) VisitTransfer(true);
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            if (Ramp != null && SphericalRoadNetwork.Instance != null)
+            {
+                var id = SphericalRoadNetwork.Instance.Cells.GetCellId(Walker.Feet);
+                GUILayout.Label($"Eye: {AltitudeMeters:F2} m  |  Root: {id.Ancestor(1).Path:X2}  |  Cell: {id}");
+            }
+            else GUILayout.Label(Walker == null ? $"Altitude: {AltitudeMeters:N1} m | Wheel: exponential altitude"
+                : $"Walking  |  Eye: {AltitudeMeters:F2} m  |  Ground cells: {Walker.Stream.Active.Count}");
+            GUILayout.Label(movementMode
+                ? (movementLookPaused
+                    ? "Esc released mouse | Click outside controls to resume"
+                    : "Mouse: look | WASD: move | Esc: release mouse")
+                : "LMB-drag: orbit | Wheel: exponential altitude");
+            if (Viaducts?.PierCollider!=null && Walker!=null)
+                GUILayout.Label("Transfer 02    |    Yellow: stairs / bridges    |    Blue: spiral ramp");
+            else GUILayout.Label(Ramp == null ? SphericalRoadNetwork.Status
+                : "Transfer 01    |    Left: upper deck +6 m    |    Right: underpass");
             GUILayout.EndArea();
         }
     }

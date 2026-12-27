@@ -9,7 +9,7 @@ StructuredBuffer<float4> _CoarseFrames;
 StructuredBuffer<float4> _ChartCamera;
 StructuredBuffer<float2> _DomainLow;
 sampler2D _PartitionLookup;
-uint _AdaptiveSeed;
+float4 _PartitionLookup_TexelSize;
 int _AdaptiveReady;
 int _AdaptiveRootCount;
 int _AdaptiveMaxLevels;
@@ -23,10 +23,16 @@ uint FindAdaptiveCoarse(float3 basis,float3 offset)
 {
     float3 direction=basis+offset;
     float2 uv=float2(atan2(direction.z,direction.x)*0.1591549431+0.5,direction.y*0.5+0.5);
-    float2 packed=tex2Dlod(_PartitionLookup,float4(uv,0,0)).rg*255.0;
-    uint seed=(uint)round(packed.x)+(uint)round(packed.y)*256u;
-    if(_AuditApproximateLookup!=0)return seed;
-    uint root=min(seed/16u,255u);
+    // The texture is a search seed. Child ownership is always evaluated at the hit.
+    uint root=(uint)round(tex2Dlod(_PartitionLookup,float4(uv,0,0)).r*255.0);
+    if(_AuditApproximateLookup!=0)
+    {
+        // Reproduce the old coarse-label lookup at the texel centre for regression tests.
+        float2 centre=(floor(uv*_PartitionLookup_TexelSize.zw)+0.5)*_PartitionLookup_TexelSize.xy;
+        float z=2*saturate(centre.y)-1,phi=(centre.x-0.5)*6.283185307;
+        float r=sqrt(saturate(1-z*z));
+        basis=float3(r*cos(phi),z,r*sin(phi)); offset=0;
+    }
     [loop] for(uint step=0;step<256u;step++)
     {
         int2 range=_PartitionRootRanges[root];uint next=root;float improvement=0;
@@ -48,24 +54,22 @@ uint FindAdaptiveCoarse(float3 basis,float3 offset)
     }
     return parent;
 }
-float3 AdaptivePairPlane(float3 lines[6],uint a,uint b)
-{
-    return a<b ? lines[AdaptivePair(a,b)] : -lines[AdaptivePair(b,a)];
-}
 #include "RoadGeometry.hlsl"
-float SegmentDistancePixels(float2 samplePoint,float2 dx,float2 dy,float2 a,float2 b,
-    float3 chartX,float3 chartY,float3 chartZ,float2 chart,float scale,float metersPerPixel)
+int _GroundRoadCount;
+float _GroundRoadWidthsMeters[15];
+
+float RoadCoverage(float distanceMeters,uint slot,float metersPerPixel)
 {
-    return RoadSegmentMeters(samplePoint,a,b,chartX,chartY,chartZ,chart,scale)/max(metersPerPixel,1e-8);
+    if(slot>=(uint)_GroundRoadCount)return 0;
+    float halfWidth=0.5*_GroundRoadWidthsMeters[slot]/metersPerPixel;
+    return 1.0-smoothstep(max(0.0,halfWidth-0.5),halfWidth+0.5,distanceMeters/metersPerPixel);
 }
 
-float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,float3 dpdy,
-    out float4 ground0,out float4 ground1,out float4 ground2,
+float GroundCoverage(uint coarse,float3 offset,float3 dpdx,float3 dpdy,float metersPerPixel,
     out uint leafIndex,out float2 leafLocal,out float2 leafDx,out float2 leafDy,out float2 leafChart)
 {
-    ground0=1e20; ground1=1e20; ground2=1e20;
     leafIndex=coarse; leafLocal=0; leafDx=0; leafDy=0; leafChart=0;
-    if(_AdaptiveReady==0) return 1e20;
+    if(_AdaptiveReady==0) return 0;
     float3 x=_CoarseFrames[coarse*3].xyz;
     float3 y=_CoarseFrames[coarse*3+1].xyz;
     float3 z=_CoarseFrames[coarse*3+2].xyz;
@@ -78,8 +82,10 @@ float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,
     float2 q=baseQ+deltaQ;
     float2 qdx=(float2(dot(dpdx,x),dot(dpdx,y))-q*dot(dpdx,z))/denominator;
     float2 qdy=(float2(dot(dpdy,x),dot(dpdy,y))-q*dot(dpdy,z))/denominator;
-    float metersPerPixel=_EarthRadiusMeters*sqrt(max(1e-20,(dot(dpdx,dpdx)+dot(dpdy,dpdy))*0.5));
-    float nearest=1e20;
+    // A single chart and surface metric serve the complete path.
+    float4 metric=RoadMetric(x,y,z,q);
+    float nearest=1e20, remaining=1;
+    metersPerPixel=max(metersPerPixel,1e-8);
     uint index=coarse;
     // Coarse construction domains also bound level-4 cells. Their edges carry
     // the level-4 road width; they are unrelated to the elevated transport tiers.
@@ -87,12 +93,11 @@ float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,
     precise float2 coarseHi=baseQ-coarseNode.domain.xy;
     precise float2 coarseLo=cameraQ.zw-_DomainLow[coarse];
     float2 coarseLocal=(coarseHi+(coarseLo+deltaQ))/coarseNode.domain.z;
-    float2 coarseDx=qdx/coarseNode.domain.z,coarseDy=qdy/coarseNode.domain.z;
     [loop] for(uint k=0;k<coarseNode.state.w;k++)
     {
         float2 a=_AdaptiveVertices[coarse*ADAPTIVE_CAPACITY+k];
         float2 b=_AdaptiveVertices[coarse*ADAPTIVE_CAPACITY+(k+1u)%coarseNode.state.w];
-        ground0.x=min(ground0.x,SegmentDistancePixels(coarseLocal,coarseDx,coarseDy,a,b,x,y,z,q,coarseNode.domain.z,metersPerPixel));
+        nearest=min(nearest,RoadSegmentMeters(coarseLocal,a,b,metric*coarseNode.domain.z));
     }
     for(uint level=0;level<(uint)_AdaptiveMaxLevels;level++)
     {
@@ -102,52 +107,34 @@ float AdaptiveBoundaryPixels(uint coarse,float3 basis,float3 offset,float3 dpdx,
         float2 local=(relativeHi+(relativeLo+deltaQ))/node.domain.z;
         float2 dx=qdx/node.domain.z,dy=qdy/node.domain.z;
         leafIndex=index; leafLocal=local; leafDx=dx; leafDy=dy; leafChart=q;
-        if(node.state.z==0 || node.links.y==0) break;
-        float3 lines[6];
-        #if defined(FINITY_REFERENCE_GENERATION)
-            float2 polygon[ADAPTIVE_CAPACITY];
-            [unroll] for(uint v=0;v<ADAPTIVE_CAPACITY;v++) polygon[v]=0;
-            [loop] for(uint v=0;v<node.state.w;v++) polygon[v]=_AdaptiveVertices[index*ADAPTIVE_CAPACITY+v];
-            float2 sites[4];
-            GenerateAdaptiveSites(polygon,(int)node.state.w,node.path,node.links.z+1,_AdaptiveSeed,sites);
-            [unroll] for(uint a=0;a<3;a++)
-                [unroll] for(uint b=a+1;b<4;b++)
-                {
-                    float3 boundary=AdaptiveBisector(sites[a],sites[b],node.domain);
-                    lines[AdaptivePair(a,b)]=boundary/max(length(boundary.xy),1e-20);
-                }
-        #else
-            [unroll] for(uint p=0;p<6;p++) lines[p]=_AdaptivePlanes[index*6+p].xyz;
-        #endif
+        if(node.state.z==0 || node.links.y==0)
+        {
+            if(index==coarse) remaining=1-RoadCoverage(nearest,0,metersPerPixel);
+            break;
+        }
+
         uint best=0;
         [unroll] for(uint c=1;c<4;c++)
         {
-            float3 boundary=AdaptivePairPlane(lines,c,best);
-            if(dot(boundary.xy,local)+boundary.z>0) best=c;
+            // best is always smaller than c. Ties keep the lower child ID.
+            float3 boundary=_AdaptivePlanes[index*6+AdaptivePair(best,c)].xyz;
+            if(dot(boundary.xy,local)+boundary.z<0) best=c;
         }
-        float nearestAtLevel=1e20;
-        [unroll] for(uint pair=0;pair<6u;pair++)
+        if(remaining>0)
         {
-            float4 endpoints=_AdaptiveRoadEdges[index*6u+pair];
-            if(dot(endpoints.zw-endpoints.xy,endpoints.zw-endpoints.xy)>1e-14)
-                nearestAtLevel=min(nearestAtLevel,SegmentDistancePixels(local,dx,dy,endpoints.xy,endpoints.zw,x,y,z,q,node.domain.z,metersPerPixel));
+            [unroll] for(uint pair=0;pair<6u;pair++)
+            {
+                float4 endpoints=_AdaptiveRoadEdges[index*6u+pair];
+                if(dot(endpoints.zw-endpoints.xy,endpoints.zw-endpoints.xy)>1e-14)
+                    nearest=min(nearest,RoadSegmentMeters(local,endpoints.xy,endpoints.zw,metric*node.domain.z));
+            }
+            // All ground roads share a colour. Composite once instead of carrying
+            // twelve distances and branching over them after the traversal.
+            remaining*=1-RoadCoverage(nearest,node.links.z-2u,metersPerPixel);
+            nearest=1e20;
         }
-        uint roadSlot=node.links.z-2u; // parent layer 3 creates ground-road layer 4
-        if(roadSlot==0u) ground0.x=min(ground0.x,nearestAtLevel);
-        else if(roadSlot==1u) ground0.y=nearestAtLevel;
-        else if(roadSlot==2u) ground0.z=nearestAtLevel;
-        else if(roadSlot==3u) ground0.w=nearestAtLevel;
-        else if(roadSlot==4u) ground1.x=nearestAtLevel;
-        else if(roadSlot==5u) ground1.y=nearestAtLevel;
-        else if(roadSlot==6u) ground1.z=nearestAtLevel;
-        else if(roadSlot==7u) ground1.w=nearestAtLevel;
-        else if(roadSlot==8u) ground2.x=nearestAtLevel;
-        else if(roadSlot==9u) ground2.y=nearestAtLevel;
-        else if(roadSlot==10u) ground2.z=nearestAtLevel;
-        else if(roadSlot==11u) ground2.w=nearestAtLevel;
-        nearest=min(nearest,nearestAtLevel);
         index=(uint)_AdaptiveRootCount+(node.links.y-1u)*4u+best;
     }
-    return nearest;
+    return 1-remaining;
 }
 #endif

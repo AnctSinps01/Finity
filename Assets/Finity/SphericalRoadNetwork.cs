@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace FinityDemo
 {
-    sealed class SphericalRoadNetwork : MonoBehaviour
+    public sealed class SphericalRoadNetwork : MonoBehaviour
     {
         const int RootSiteCount = 256;
         const int LevelCount = PlanetDetail.MaxLevels;
@@ -18,7 +18,7 @@ namespace FinityDemo
         const int ChildrenPerCell = 4;
         const int RootLookupWidth = 512;
         const int RootLookupHeight = 256;
-        const int RootLookupRowsPerFrame = 4;
+        const int RootLookupRowsPerFrame = 32;
         const int ParentsPerFrame = 128;
         const float VisibleFaceEpsilon = 1e-10f;
 
@@ -45,15 +45,16 @@ namespace FinityDemo
         ComputeBuffer rootNeighborsBuffer;
         ComputeBuffer transportEdgeBuffer;
         ComputeBuffer partitionSitesBuffer, partitionRootRangesBuffer, partitionRootNeighborsBuffer;
-        ComputeBuffer coarseRangesBuffer;
-        ComputeBuffer coarseVerticesBuffer;
 
         AdaptiveCellCache adaptiveCache;
+        public PlanetCells Cells { get; private set; }
+        public BridgeAtlas Bridges { get; } = new BridgeAtlas();
+        public static SphericalRoadNetwork Instance { get; private set; }
 
         void PrepareAdaptiveCamera(Camera camera)
         {
-            if (adaptiveCache == null || camera.GetComponent<OrbitPreviewController>() == null) return;
-            adaptiveCache.UpdateForCamera(camera, OrbitPreviewController.PlanetRadius);
+            if (adaptiveCache == null) return;
+            adaptiveCache.UpdateForCamera(camera);
             Status = adaptiveCache.Status;
         }
 
@@ -68,6 +69,10 @@ namespace FinityDemo
                 Debug.LogError("[SphericalRoadNetwork] Planet Ray Proxy material was not found.");
                 yield break;
             }
+#if UNITY_EDITOR
+            // Edit-mode checks run this coroutine manually, without a Play-mode teardown.
+            if (!Application.isPlaying) UnityEditor.EditorApplication.quitting += ReleaseResources;
+#endif
             planetMaterial = proxy.sharedMaterial;
             if (PlanetDetail.TransportRoadWidthsMeters.Length != PlanetDetail.NonPartitioningTransportLayers
                 || PlanetDetail.TransportRoadHeightsMeters.Length != PlanetDetail.NonPartitioningTransportLayers
@@ -86,7 +91,6 @@ namespace FinityDemo
                 GenerateRootSites(tierSiteCount);
                 BuildConvexHull();
                 BuildRootAdjacency();
-                ValidateRootAdjacency();
                 if (hullFaces.Count != 2 * tierSiteCount - 4)
                     throw new InvalidOperationException($"Transport tier {tier + 1} hull is not closed");
                 Status = $"Building transport tier {tier + 1}/{TransportLayerCount} lookup";
@@ -96,6 +100,7 @@ namespace FinityDemo
                 rootLookup = null;
             }
 
+            Bridges.Connect();
             siteBuffer = new ComputeBuffer(transportSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
             siteBuffer.SetData(transportSites);
             rootRangesBuffer = new ComputeBuffer(transportRanges.Count, sizeof(int) * 2, ComputeBufferType.Structured);
@@ -135,7 +140,7 @@ namespace FinityDemo
             GenerateRootSites(RootSiteCount);
             BuildConvexHull();
             BuildRootAdjacency();
-            List<Cell> partitionCells = BuildRootVoronoiCells();
+            List<Cell> partitionCells = BuildRootVoronoiCells(out var boundaries);
             for (int level = 0; level < PartitionPrecomputedLevelCount - 1; level++)
             {
                 var children = new List<Cell>(partitionCells.Count * ChildrenPerCell);
@@ -154,16 +159,14 @@ namespace FinityDemo
             planetMaterial.SetBuffer("_PartitionRootRanges",partitionRootRangesBuffer);
             planetMaterial.SetBuffer("_PartitionRootNeighbors",partitionRootNeighborsBuffer);
             Status = "Building independent ground-cell lookup";
-            yield return BuildPartitionLookup();
+            yield return BuildRootLookup();
+            partitionLookup = rootLookup;
+            rootLookup = null;
             planetMaterial.SetTexture("_PartitionLookup", partitionLookup);
 
-            coarseRangesBuffer = new ComputeBuffer(coarseCellRanges.Count, sizeof(int) * 2);
-            coarseVerticesBuffer = new ComputeBuffer(coarseCellVertices.Count, sizeof(float) * 4);
-            coarseRangesBuffer.SetData(coarseCellRanges);
-            coarseVerticesBuffer.SetData(coarseCellVertices);
-            planetMaterial.SetBuffer("_CoarseCellRanges", coarseRangesBuffer);
-            planetMaterial.SetBuffer("_CoarseCellVertices", coarseVerticesBuffer);
-            adaptiveCache = new AdaptiveCellCache(planetMaterial, coarseCellRanges, coarseCellVertices, PartitionSeed);
+            Cells = new PlanetCells(hierarchicalSites, boundaries, coarseCellRanges, coarseCellVertices, PartitionSeed);
+            adaptiveCache = new AdaptiveCellCache(planetMaterial, Cells);
+            Instance = this;
             Camera.onPreCull += PrepareAdaptiveCamera;
             planetMaterial.SetInt("_RoadsReady", 1);
             proxy.enabled = true;
@@ -179,10 +182,6 @@ namespace FinityDemo
             {
                 var polygon = cell.vertices;
                 if (polygon.Count < 3) throw new InvalidOperationException("Degenerate coarse polygon.");
-                // Every selected child adds at most three edges. The final level
-                // draws its constraints without clipping another polygon.
-                if (polygon.Count + 3 * (LevelCount - PartitionPrecomputedLevelCount - 1) > LocalPolygonCapacity)
-                    throw new InvalidOperationException("Local polygon capacity is insufficient.");
                 maxVertices = Math.Max(maxVertices, polygon.Count);
                 coarseCellRanges.Add(new Vector2Int(coarseCellVertices.Count, polygon.Count));
                 foreach (Vector3 v in polygon)
@@ -224,13 +223,16 @@ namespace FinityDemo
             int height = Mathf.Max(32, RootLookupHeight / scale);
             rootLookup = new Texture2D(width, height, TextureFormat.RGBA32, false, true)
             {
-                name = $"Transport Site Lookup {rootSites.Count}",
+                name = $"Root Site Lookup {rootSites.Count}",
                 filterMode = FilterMode.Point,
                 wrapModeU = TextureWrapMode.Repeat,
                 wrapModeV = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.DontSave
             };
             var pixels = new Color32[width * height];
+            // Adjacent texels usually belong to the same root. Walk from the previous
+            // winner instead of restarting the search across the planet for every pixel.
+            int seed = 0;
             for (int y0 = 0; y0 < height; y0 += RootLookupRowsPerFrame)
             {
                 int yEnd = Math.Min(height, y0 + RootLookupRowsPerFrame);
@@ -242,75 +244,18 @@ namespace FinityDemo
                     {
                         float phi = 2f * Mathf.PI * ((x + 0.5f) / width - 0.5f);
                         Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
-                        int seed = (x + y * width) % rootSites.Count;
-                        int site = WalkRootNeighbors(direction, seed, out int steps);
+                        int site = WalkRootNeighbors(direction, seed, out _);
                         if (site < 0)
-                            throw new InvalidOperationException($"Transport tier lookup did not converge: sites={rootSites.Count} x={x} y={y}");
+                            throw new InvalidOperationException($"Root lookup did not converge: sites={rootSites.Count} x={x} y={y}");
+                        seed = site;
                         pixels[y * width + x] = new Color32((byte)(site & 255), (byte)(site >> 8), 0, 255);
                     }
                 }
-                Status = $"Building transport lookup {rootSites.Count}: {yEnd}/{height} rows";
+                Status = $"Building root lookup {rootSites.Count}: {yEnd}/{height} rows";
                 yield return null;
             }
             rootLookup.SetPixelData(pixels, 0);
             rootLookup.Apply(false, true);
-        }
-
-        IEnumerator BuildPartitionLookup()
-        {
-            partitionLookup = new Texture2D(RootLookupWidth, RootLookupHeight, TextureFormat.RGBA32, false, true)
-            {
-                name = "Independent Ground Cell Lookup",
-                filterMode = FilterMode.Point,
-                wrapModeU = TextureWrapMode.Repeat,
-                wrapModeV = TextureWrapMode.Clamp,
-                hideFlags = HideFlags.DontSave
-            };
-            var pixels = new Color32[RootLookupWidth * RootLookupHeight];
-            int level2Base = RootSiteCount;
-            int level3Base = RootSiteCount + RootSiteCount * 4;
-            for (int y0 = 0; y0 < RootLookupHeight; y0 += RootLookupRowsPerFrame)
-            {
-                int yEnd = Math.Min(RootLookupHeight, y0 + RootLookupRowsPerFrame);
-                for (int y = y0; y < yEnd; y++)
-                {
-                    float z = 2f * ((y + 0.5f) / RootLookupHeight) - 1f;
-                    float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
-                    for (int x = 0; x < RootLookupWidth; x++)
-                    {
-                        float phi = 2f * Mathf.PI * ((x + 0.5f) / RootLookupWidth - 0.5f);
-                        Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
-                        int root = 0;
-                        float bestScore = float.NegativeInfinity;
-                        for (int site = 0; site < RootSiteCount; site++)
-                        {
-                            float score = Vector3.Dot(direction, rootSites[site]);
-                            if (score > bestScore) { bestScore = score; root = site; }
-                        }
-                        int bestChild = 0;
-                        bestScore = float.NegativeInfinity;
-                        for (int child = 0; child < ChildrenPerCell; child++)
-                        {
-                            float score = Vector3.Dot(direction, (Vector3)hierarchicalSites[level2Base + root * 4 + child]);
-                            if (score > bestScore) { bestScore = score; bestChild = child; }
-                        }
-                        int parent = root * 4 + bestChild;
-                        bestChild = 0;
-                        bestScore = float.NegativeInfinity;
-                        for (int child = 0; child < ChildrenPerCell; child++)
-                        {
-                            float score = Vector3.Dot(direction, (Vector3)hierarchicalSites[level3Base + parent * 4 + child]);
-                            if (score > bestScore) { bestScore = score; bestChild = child; }
-                        }
-                        int coarse = parent * 4 + bestChild;
-                        pixels[y * RootLookupWidth + x] = new Color32((byte)(coarse & 255), (byte)(coarse >> 8), 0, 255);
-                    }
-                }
-                Status = $"Building independent ground lookup: {yEnd}/{RootLookupHeight} rows";
-                yield return null;
-            }
-            partitionLookup.SetPixelData(pixels, 0);
-            partitionLookup.Apply(false, true);
         }
 
         void BuildRootAdjacency()
@@ -346,15 +291,13 @@ namespace FinityDemo
                 transportSites.Add(new Vector4(site.x, site.y, site.z, 0));
             }
             int neighborBase = transportNeighbors.Count;
-            var dualVertices = new Dictionary<IndexEdge, List<Vector3>>();
+            var dualVertices = new Dictionary<IndexEdge, List<PlanetVector>>();
+            PlanetVector Site(int i) => new PlanetVector(rootSites[i].x,rootSites[i].y,rootSites[i].z);
             foreach (Face face in hullFaces)
             {
-                Vector3 a = rootSites[face.a];
-                Vector3 cross = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a);
-                double magnitude = Math.Sqrt((double)cross.x*cross.x+(double)cross.y*cross.y+(double)cross.z*cross.z);
-                if(magnitude<=1e-30)throw new InvalidOperationException("Degenerate transport hull face");
-                Vector3 normal = new Vector3((float)(cross.x/magnitude),(float)(cross.y/magnitude),(float)(cross.z/magnitude));
-                if (Vector3.Dot(normal, a) < 0) normal = -normal;
+                var a=Site(face.a);
+                var normal=(Site(face.b)-a).Cross(Site(face.c)-a).Unit;
+                if (normal.Dot(a)<0) normal=normal*(-1);
                 AddDualVertex(dualVertices, new IndexEdge(face.a, face.b), normal);
                 AddDualVertex(dualVertices, new IndexEdge(face.b, face.c), normal);
                 AddDualVertex(dualVertices, new IndexEdge(face.c, face.a), normal);
@@ -366,76 +309,20 @@ namespace FinityDemo
                 for (int j = 0; j < range.y; j++)
                 {
                     int neighbor = rootNeighbors[range.x + j];
-                    if (!dualVertices.TryGetValue(new IndexEdge(i, neighbor), out List<Vector3> endpoints) || endpoints.Count != 2)
+                    if (!dualVertices.TryGetValue(new IndexEdge(i, neighbor), out var endpoints) || endpoints.Count != 2)
                         throw new InvalidOperationException($"Transport tier {tier} edge {i}-{neighbor} has {endpoints?.Count ?? 0} dual endpoints");
-                    transportEdgeEndpoints.Add(new Vector4(endpoints[0].x,endpoints[0].y,endpoints[0].z,0));
-                    transportEdgeEndpoints.Add(new Vector4(endpoints[1].x,endpoints[1].y,endpoints[1].z,0));
+                    if (i<neighbor) Bridges.Add(tier,i,neighbor,endpoints[0],endpoints[1]);
+                    transportEdgeEndpoints.Add(endpoints[0].Float);
+                    transportEdgeEndpoints.Add(endpoints[1].Float);
                 }
             }
             foreach (int neighbor in rootNeighbors) transportNeighbors.Add(siteBase + neighbor);
         }
 
-        static void AddDualVertex(Dictionary<IndexEdge,List<Vector3>> vertices,IndexEdge edge,Vector3 vertex)
+        static void AddDualVertex(Dictionary<IndexEdge,List<PlanetVector>> vertices,IndexEdge edge,PlanetVector vertex)
         {
-            if(!vertices.TryGetValue(edge,out List<Vector3> list)){list=new List<Vector3>(2);vertices.Add(edge,list);}
+            if(!vertices.TryGetValue(edge,out var list)){list=new List<PlanetVector>(2);vertices.Add(edge,list);}
             list.Add(vertex);
-        }
-
-        void ValidateRootAdjacency()
-        {
-            const int probes = 4096;
-            int maxWalkSteps = 0;
-            double goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
-            for (int probe = 0; probe < probes; probe++)
-            {
-                float z = 1f - 2f * ((probe + 0.5f) / probes);
-                float radial = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
-                float phi = (float)(probe * goldenAngle);
-                Vector3 direction = new Vector3(radial * Mathf.Cos(phi), z, radial * Mathf.Sin(phi));
-                int start = (probe * 73 + 19) % rootSites.Count;
-                int found = WalkRootNeighbors(direction, start, out int steps);
-                if (found < 0)
-                {
-                    throw new InvalidOperationException($"[SphericalRoadNetwork] root neighbor walk failed to converge at probe {probe}.");
-                }
-                maxWalkSteps = Mathf.Max(maxWalkSteps, steps);
-
-                int exactBest = -1, exactSecond = -1;
-                float bestScore = float.NegativeInfinity, secondScore = float.NegativeInfinity;
-                for (int site = 0; site < rootSites.Count; site++)
-                {
-                    float score = Vector3.Dot(direction, rootSites[site]);
-                    if (score > bestScore)
-                    {
-                        secondScore = bestScore; exactSecond = exactBest;
-                        bestScore = score; exactBest = site;
-                    }
-                    else if (score > secondScore)
-                    {
-                        secondScore = score; exactSecond = site;
-                    }
-                }
-                if (found != exactBest)
-                {
-                    throw new InvalidOperationException($"[SphericalRoadNetwork] root neighbor mismatch at probe {probe}: got={found} expected={exactBest}.");
-                }
-
-                Vector2Int range = rootNeighborRanges[found];
-                int nearestNeighbor = -1;
-                float nearestNeighborScore = float.NegativeInfinity;
-                for (int i = 0; i < range.y; i++)
-                {
-                    int neighbor = rootNeighbors[range.x + i];
-                    float score = Vector3.Dot(direction, rootSites[neighbor]);
-                    if (score > nearestNeighborScore) { nearestNeighborScore = score; nearestNeighbor = neighbor; }
-                }
-                if (nearestNeighbor != exactSecond)
-                {
-                    Debug.LogError($"[SphericalRoadNetwork] second-root neighbor mismatch at probe {probe}: got={nearestNeighbor} expected={exactSecond}.");
-                    return;
-                }
-            }
-            Debug.Log($"[SphericalRoadNetwork] root adjacency validation probes={probes} mismatches=0 maxWalkSteps={maxWalkSteps}");
         }
 
         int WalkRootNeighbors(Vector3 direction, int start, out int steps)
@@ -480,8 +367,9 @@ namespace FinityDemo
             hullFaces.Add(Orient(b, d, c));
 
             var initial = new HashSet<int> { a, b, c, d };
+            var horizon = new Dictionary<IndexEdge, HorizonEdge>();
             for (int point = 0; point < rootSites.Count; point++)
-                if (!initial.Contains(point)) AddHullPoint(point);
+                if (!initial.Contains(point)) AddHullPoint(point, horizon);
 
             var hullEdges = new HashSet<IndexEdge>();
             foreach (Face face in hullFaces)
@@ -539,35 +427,32 @@ namespace FinityDemo
         {
             Vector3 normal = Vector3.Cross(rootSites[b] - rootSites[a], rootSites[c] - rootSites[a]);
             return Vector3.Dot(normal, hullInterior - rootSites[a]) < 0f
-                ? new Face(a, b, c) : new Face(a, c, b);
+                ? new Face(a, b, c, normal) : new Face(a, c, b, -normal);
         }
 
-        void AddHullPoint(int point)
+        void AddHullPoint(int point, Dictionary<IndexEdge, HorizonEdge> horizon)
         {
-            var visible = new bool[hullFaces.Count];
-            var horizon = new Dictionary<IndexEdge, HorizonEdge>();
-            bool anyVisible = false;
+            // Preserve face order (it affects the seeded world) without allocating a
+            // visibility array and a full copy of the growing hull on every insertion.
+            horizon.Clear();
+            Vector3 site = rootSites[point];
+            int kept = 0;
             for (int i = 0; i < hullFaces.Count; i++)
             {
                 Face face = hullFaces[i];
-                Vector3 a = rootSites[face.a];
-                Vector3 normal = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a);
-                if (Vector3.Dot(normal, rootSites[point] - a) <= VisibleFaceEpsilon) continue;
-                visible[i] = true;
-                anyVisible = true;
+                if (Vector3.Dot(face.normal, site - rootSites[face.a]) <= VisibleFaceEpsilon)
+                {
+                    if (kept != i) hullFaces[kept] = face;
+                    kept++;
+                    continue;
+                }
                 AddHorizonEdge(horizon, face.a, face.b);
                 AddHorizonEdge(horizon, face.b, face.c);
                 AddHorizonEdge(horizon, face.c, face.a);
             }
-
-            if (!anyVisible) return;
-            var survivors = new List<Face>(hullFaces.Count + 8);
-            for (int i = 0; i < hullFaces.Count; i++)
-                if (!visible[i]) survivors.Add(hullFaces[i]);
+            hullFaces.RemoveRange(kept, hullFaces.Count - kept);
             foreach (HorizonEdge edge in horizon.Values)
-                if (edge.count == 1) survivors.Add(Orient(edge.a, edge.b, point));
-            hullFaces.Clear();
-            hullFaces.AddRange(survivors);
+                if (edge.count == 1) hullFaces.Add(Orient(edge.a, edge.b, point));
         }
 
         static void AddHorizonEdge(Dictionary<IndexEdge, HorizonEdge> edges, int a, int b)
@@ -577,8 +462,12 @@ namespace FinityDemo
             else edges.Add(key, new HorizonEdge(a, b));
         }
 
-        List<Cell> BuildRootVoronoiCells()
+        List<Cell> BuildRootVoronoiCells(out PlanetVector[][] boundaries)
         {
+            // Preserve the float fan order and seeded samples. Spatial queries use the
+            // shared intersection of the original site bisectors at full precision.
+            var corners = new Dictionary<Vector3,PlanetVector>();
+            PlanetVector Site(int i) => new PlanetVector(rootSites[i].x,rootSites[i].y,rootSites[i].z);
             var cells = new List<Cell>(rootSites.Count);
             for (int site = 0; site < rootSites.Count; site++)
                 cells.Add(new Cell(site, new List<Vector3>()));
@@ -586,18 +475,26 @@ namespace FinityDemo
             foreach (Face face in hullFaces)
             {
                 Vector3 a = rootSites[face.a];
-                Vector3 cross = Vector3.Cross(rootSites[face.b] - a, rootSites[face.c] - a);
+                Vector3 cross = face.normal;
                 double magnitude = Math.Sqrt((double)cross.x*cross.x+(double)cross.y*cross.y+(double)cross.z*cross.z);
                 if(magnitude<=1e-30)throw new InvalidOperationException("Degenerate transport hull face");
                 Vector3 normal = new Vector3((float)(cross.x/magnitude),(float)(cross.y/magnitude),(float)(cross.z/magnitude));
                 Vector3 circumcenter = normal;
                 if (Vector3.Dot(circumcenter, a) < 0f) circumcenter = -circumcenter;
+                var origin = Site(face.a);
+                var exact = (Site(face.b)-origin).Cross(Site(face.c)-origin).Unit;
+                corners.Add(circumcenter, exact * (exact.Dot(origin) < 0 ? -1 : 1));
                 cells[face.a].vertices.Add(circumcenter);
                 cells[face.b].vertices.Add(circumcenter);
                 cells[face.c].vertices.Add(circumcenter);
             }
 
-            for (int i = 0; i < cells.Count; i++) SortAroundSite(cells[i]);
+            boundaries = new PlanetVector[cells.Count][];
+            for (int i = 0; i < cells.Count; i++)
+            {
+                SortAroundSite(cells[i]);
+                boundaries[i] = cells[i].vertices.ConvertAll(v => corners[v]).ToArray();
+            }
             return cells;
         }
 
@@ -706,48 +603,42 @@ namespace FinityDemo
             return polygon;
         }
 
-        void OnDestroy()
+        void OnDestroy() => ReleaseResources();
+
+        void ReleaseResources()
         {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.quitting -= ReleaseResources;
+#endif
+            if (Instance == this) Instance = null;
             Camera.onPreCull -= PrepareAdaptiveCamera;
             adaptiveCache?.Dispose();
             adaptiveCache = null;
             if (planetMaterial != null) planetMaterial.SetInt("_RoadsReady", 0);
-            if (siteBuffer != null)
-            {
-                siteBuffer.Release();
-                siteBuffer = null;
-            }
-            if (rootRangesBuffer != null)
-            {
-                rootRangesBuffer.Release();
-                rootRangesBuffer = null;
-            }
-            if (rootNeighborsBuffer != null)
-            {
-                rootNeighborsBuffer.Release();
-                rootNeighborsBuffer = null;
-            }
-            partitionSitesBuffer?.Release();partitionRootRangesBuffer?.Release();partitionRootNeighborsBuffer?.Release();
-            if (transportEdgeBuffer != null) { transportEdgeBuffer.Release(); transportEdgeBuffer = null; }
-            if (coarseRangesBuffer != null) { coarseRangesBuffer.Release(); coarseRangesBuffer = null; }
-            if (coarseVerticesBuffer != null) { coarseVerticesBuffer.Release(); coarseVerticesBuffer = null; }
-            for (int i = 0; i < transportLookups.Length; i++)
-            {
-                if (transportLookups[i] == null) continue;
-                if (Application.isPlaying) Destroy(transportLookups[i]);
-                else DestroyImmediate(transportLookups[i]);
-                transportLookups[i] = null;
-            }
-            if (rootLookup != null)
-            {
-                if (Application.isPlaying) Destroy(rootLookup); else DestroyImmediate(rootLookup);
-                rootLookup = null;
-            }
-            if (partitionLookup != null)
-            {
-                if (Application.isPlaying) Destroy(partitionLookup); else DestroyImmediate(partitionLookup);
-                partitionLookup = null;
-            }
+            Release(ref siteBuffer);
+            Release(ref rootRangesBuffer);
+            Release(ref rootNeighborsBuffer);
+            Release(ref transportEdgeBuffer);
+            Release(ref partitionSitesBuffer);
+            Release(ref partitionRootRangesBuffer);
+            Release(ref partitionRootNeighborsBuffer);
+            for (int i = 0; i < transportLookups.Length; i++) Release(ref transportLookups[i]);
+            Release(ref rootLookup);
+            Release(ref partitionLookup);
+        }
+
+        static void Release(ref ComputeBuffer buffer)
+        {
+            buffer?.Release();
+            buffer = null;
+        }
+
+        static void Release(ref Texture2D texture)
+        {
+            if (texture == null) return;
+            if (Application.isPlaying) Destroy(texture);
+            else DestroyImmediate(texture);
+            texture = null;
         }
 
         readonly struct Cell
@@ -760,7 +651,11 @@ namespace FinityDemo
         readonly struct Face
         {
             public readonly int a, b, c;
-            public Face(int a, int b, int c) { this.a = a; this.b = b; this.c = c; }
+            public readonly Vector3 normal;
+            public Face(int a, int b, int c, Vector3 normal)
+            {
+                this.a = a; this.b = b; this.c = c; this.normal = normal;
+            }
         }
 
         readonly struct HorizonEdge

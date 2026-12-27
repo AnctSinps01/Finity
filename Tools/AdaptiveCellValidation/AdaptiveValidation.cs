@@ -48,7 +48,7 @@ public static class AdaptiveValidation
 
     static uint[] Counters(AdaptiveCellCache cache)
     {
-        var result = new uint[8]; cache.Counters.GetData(result); return result;
+        var result = new uint[8]; cache.Counters.CopyTo(result); return result;
     }
 
     static Snapshot Inspect(AdaptiveCellCache cache, string label, float threshold)
@@ -61,7 +61,7 @@ public static class AdaptiveValidation
         };
         cache.Nodes.GetData(s.nodes); cache.Vertices.GetData(s.vertices);
         cache.Planes.GetData(s.planes); cache.RoadEdges.GetData(s.edges); cache.Frames.GetData(s.frames);
-        ((ComputeBuffer)Field(cache, "freeBlocks")).GetData(s.free);
+        for(int i=0;i<cache.FreeBlocks.Length;i++)s.free[i]=(uint)cache.FreeBlocks[i];
         Require(s.frames.Length == cache.RootCount * 3, label + ": invalid frame buffer size");
         for (int coarse = 0; coarse < cache.RootCount; coarse++)
         {
@@ -93,7 +93,7 @@ public static class AdaptiveValidation
             if (n.active != 0)
             {
                 s.active++; s.deepest = Math.Max(s.deepest, (int)n.level + 1);
-                if (n.expanded == 0) { s.leaves++; if (n.domain.w > threshold) s.overThreshold++; }
+                if (n.expanded == 0) { s.leaves++; if (cache.ProjectedAreas[id] > threshold) s.overThreshold++; }
             }
             Hash(ref s.hash, (uint)id); Hash(ref s.hash, n.parent); Hash(ref s.hash, n.children);
             Hash(ref s.hash, n.level); Hash(ref s.hash, n.pathLow); Hash(ref s.hash, n.pathHigh);
@@ -266,14 +266,13 @@ public static class AdaptiveValidation
         texture.ReadPixels(new Rect(0,0,Resolution,Resolution),0,0); texture.Apply();
         return texture.GetPixels32();
     }
-    static void Timed(Camera camera, Texture2D texture, Material material, bool reference, string directory)
+    static void Timed(Camera camera, Texture2D texture, string directory)
     {
-        if(reference)material.EnableKeyword("FINITY_REFERENCE_GENERATION"); else material.DisableKeyword("FINITY_REFERENCE_GENERATION");
         camera.Render(); Read(camera,texture);
         var times=new double[5];
         for(int i=0;i<5;i++){var watch=Stopwatch.StartNew();camera.Render();Read(camera,texture);watch.Stop();times[i]=watch.Elapsed.TotalMilliseconds;}
-        File.WriteAllBytes(Path.Combine(directory,reference?"Reference.png":"Cached.png"),texture.EncodeToPNG());
-        Debug.Log($"[AdaptiveValidation] {(reference?"Reference":"Cached")} Render+ReadPixels ms=[{string.Join(",",Array.ConvertAll(times,x=>x.ToString("F2")))}] resolution={Resolution} repeats=5 NOT_GAME_FPS");
+        File.WriteAllBytes(Path.Combine(directory,"Cached.png"),texture.EncodeToPNG());
+        Debug.Log($"[AdaptiveValidation] Cached Render+ReadPixels ms=[{string.Join(",",Array.ConvertAll(times,x=>x.ToString("F2")))}] resolution={Resolution} repeats=5 NOT_GAME_FPS");
     }
 
     public static void Run()
@@ -298,20 +297,21 @@ public static class AdaptiveValidation
             texture=new Texture2D(Resolution,Resolution,TextureFormat.RGB24,false);
             float threshold=Resolution*(float)Resolution/cache.TargetCells*cache.Allowance;
             string output=Path.GetFullPath("Review");Directory.CreateDirectory(output);
-            foreach(float altitude in new[]{18f,1f,0.1f,0.01f,0.001f})
+            var orbit=(OrbitPreviewController)controller;
+            foreach(double altitude in new[]{11467800d,637100,63710,6371,637.1})
             {
-                Set(controller,"altitude",altitude);Call(controller,"UpdateCamera");Settle(camera,cache);
+                orbit.SetAltitudeMeters(altitude);Settle(camera,cache);
                 var view=Inspect(cache,"altitude="+altitude,threshold);
                 Require(view.active>0,"Visible sphere has no active cells at altitude " + altitude);
                 Read(camera,texture); File.WriteAllBytes(Path.Combine(output,"altitude-"+altitude.ToString("G",System.Globalization.CultureInfo.InvariantCulture)+".png"),texture.EncodeToPNG());
             }
             Set(controller,"orbitRotation",Quaternion.Euler(89f,125f,10f));Call(controller,"UpdateCamera");Settle(camera,cache);Inspect(cache,"pole",threshold);
-            Set(controller,"altitude",18f);Call(controller,"UpdateCamera");Settle(camera,cache);Inspect(cache,"return-far",threshold);
-            Set(controller,"altitude",0.1f);Set(controller,"orbitRotation",Quaternion.Euler(20f,-55f,0));Call(controller,"UpdateCamera");Settle(camera,cache);
+            orbit.SetAltitudeMeters(11467800);Settle(camera,cache);Inspect(cache,"return-far",threshold);
+            orbit.SetAltitudeMeters(63710);Set(controller,"orbitRotation",Quaternion.Euler(20f,-55f,0));Call(controller,"UpdateCamera");Settle(camera,cache);
             Snapshot stable=Inspect(cache,"stable-before",threshold);camera.Render();Snapshot repeated=Inspect(cache,"stable-repeat",threshold);
             Require(repeated.counters[3]==0 && stable.hash==repeated.hash,"Same viewpoint changed settled cache or split new cells");
             cache.Frozen=true;
-            Timed(camera,texture,material,false,output);Color32[] cached=texture.GetPixels32();
+            Timed(camera,texture,output);Color32[] cached=texture.GetPixels32();
             int blue=0,red=0,gray=0,invalid=0;
             for(int i=0;i<cached.Length;i++)
             {
@@ -324,14 +324,14 @@ public static class AdaptiveValidation
             Debug.Log($"[AdaptiveValidation] layered colors blue={blue} red={red} gray={gray} invalidMagenta={invalid}");
             Require(blue+red+gray>0&&invalid==0,"Layered road render is blank or contains invalid shader pixels");
             Snapshot frozen=Inspect(cache,"frozen-after-render",threshold);Require(frozen.hash==repeated.hash,"Frozen tree mutated during layered render");
-            material.DisableKeyword("FINITY_REFERENCE_GENERATION");cache.Frozen=false;cache.TargetCells=10000000;
-            Set(controller,"altitude",18f);Call(controller,"UpdateCamera");camera.Render();camera.Render();
+            cache.Frozen=false;cache.TargetCells=10000000;
+            orbit.SetAltitudeMeters(11467800);camera.Render();camera.Render();
             Snapshot pressure=Inspect(cache,"budget-pressure",Resolution*(float)Resolution/cache.TargetCells*cache.Allowance);
             Require(pressure.counters[5]>0 && pressure.counters[0]==0,"Pressure test did not fill node budget");
-            cache.TargetCells=1500;Set(controller,"altitude",18f);Call(controller,"UpdateCamera");Settle(camera,cache);
+            cache.TargetCells=1500;orbit.SetAltitudeMeters(11467800);Settle(camera,cache);
             Snapshot reclaimed=Inspect(cache,"budget-return-far",Resolution*(float)Resolution/1500*cache.Allowance);
             Require(reclaimed.counters[0]>pressure.counters[0],"Returning far failed to release pressured child blocks");
-            Set(controller,"altitude",0.1f);Call(controller,"UpdateCamera");Settle(camera,cache);
+            orbit.SetAltitudeMeters(63710);Settle(camera,cache);
             var regenerated=Inspect(cache,"regenerated-near",threshold);
             var originalGeometry=LogicalGeometry(stable); var newGeometry=LogicalGeometry(regenerated); int common=0;
             foreach(var pair in newGeometry) if(originalGeometry.TryGetValue(pair.Key,out ulong hash))
@@ -346,9 +346,9 @@ public static class AdaptiveValidation
             }
             Debug.Log("[AdaptiveValidation] Moving full update+Render+ReadPixels ms=["+string.Join(",",Array.ConvertAll(movingTimes,x=>x.ToString("F2")))+"] NOT_GAME_FPS");
             foreach(var message in ShaderUtil.GetShaderMessages(material.shader))if(message.severity.ToString()=="Error")throw new Exception(message.message);
-            var buffers=new[]{cache.Nodes,cache.Vertices,cache.Planes,cache.RoadEdges,cache.Frames,cache.Counters,(ComputeBuffer)Field(cache,"freeBlocks")};
+            var buffers=new[]{cache.Nodes,cache.Vertices,cache.Planes,cache.RoadEdges,cache.Frames};
             cache.Dispose();cache.Dispose();foreach(var buffer in buffers)Require(!buffer.IsValid(),"Disposed GPU buffer remains valid");
-            Debug.Log("[AdaptiveValidation] OK: publication, allocation conservation, local halfspaces, double great-circle reference, stable/frozen cache, reference images, budget recovery, idempotent GPU disposal; output="+output);
+            Debug.Log("[AdaptiveValidation] OK: publication, allocation conservation, local halfspaces, double great-circle reference, stable/frozen cache, layered colors, budget recovery, idempotent GPU disposal; output="+output);
             result=0;
         }
         catch(Exception e){Debug.LogException(e);}

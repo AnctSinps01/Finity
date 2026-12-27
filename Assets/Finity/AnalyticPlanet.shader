@@ -2,19 +2,22 @@ Shader "Finity/AnalyticPlanet"
 {
     SubShader
     {
-        Tags { "RenderType" = "Opaque" "Queue" = "Geometry" }
+        Tags { "RenderType" = "Opaque" "Queue" = "Geometry-100" }
         Pass
         {
             Cull Off
             ZWrite On
-            ZTest Always
+            ZTest LEqual
             HLSLPROGRAM
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment Frag
             #include "UnityCG.cginc"
-            #pragma multi_compile_local _ FINITY_REFERENCE_GENERATION
             #include "AdaptiveQuery.hlsl"
+            #include "TransportGeometry.hlsl"
+            #include "GridFiltering.hlsl"
+            #include "BridgeLighting.hlsl"
+            int _AuditTransport;
 
             StructuredBuffer<float4> _CellSites;
             StructuredBuffer<int2> _RootRanges;
@@ -22,16 +25,18 @@ Shader "Finity/AnalyticPlanet"
             StructuredBuffer<int> _RootNeighbors;
             sampler2D _TransportLookup0, _TransportLookup1, _TransportLookup2;
             int _TransportSiteBase0, _TransportSiteBase1, _TransportSiteBase2;
-            float _PlanetRadius, _PlanetAltitude, _PlanetTanHalfFov, _PlanetAspect;
+            float _PlanetTanHalfFov, _PlanetAspect;
             float _PlanetAltitudeMeters;
             float3 _PlanetCameraRight, _PlanetCameraUp, _PlanetCameraForward;
+            float3 _PlanetRadial, _PlanetRadialLo, _PlanetRadialView;
             float3 _PlanetCameraRightLo, _PlanetCameraUpLo, _PlanetCameraForwardLo;
-            int _TransportLayerCount, _GroundRoadCount, _RoadsReady;
+            int _TransportLayerCount, _RoadsReady;
             int _AuditCellContainment;
+            int _AuditGridFilter, _AuditFarView;
+            float2 _AuditPixelOffset;
             int _TransportTierMask;
             float _TransportRoadWidthsMeters[8];
             float _TransportRoadHeightsMeters[8];
-            float _GroundRoadWidthsMeters[15];
             float _TransportRoadAlpha;
             float _FinalTileSizeMeters, _FinalGapWidthMeters;
             float3 _PlanetLightDirection, _PlanetSunColor;
@@ -70,36 +75,25 @@ Shader "Finity/AnalyticPlanet"
                 float2 xy=SumWithError(p.x,p.y);
                 float2 xyz=SumWithError(xy.x,p.z);
                 precise float low=(xy.y+xyz.y)+(e.x+e.y+e.z);
-                low+=dot(-_PlanetCameraForwardLo,v)+dot(offset,v);
+                low+=dot(_PlanetRadialLo,v)+dot(offset,v);
                 return xyz.x+low;
             }
 
-            float ArcPixels(float3 basis,float3 offset,float3 dpdx,float3 dpdy,float3 siteA,float3 siteB,float3 endpointA,float3 endpointB)
+            float TransportArcCoverage(float3 basis,float3 offset,float3 dpdx,float3 dpdy,
+                float3 siteA,float3 siteB,float3 endpointA,float3 endpointB,float radius,float widthMeters)
             {
-                float3 p=normalize(basis+offset);
+                float3 raw=basis+_PlanetRadialLo+offset;
+                float inverseLength=rsqrt(dot(raw,raw));
+                float3 p=raw*inverseLength;
                 float3 planeNormal=normalize(siteA-siteB);
-                float3 projected=p-planeNormal*dot(p,planeNormal);
-                float projectedLength=length(projected);
-                if(projectedLength<1e-10)return 1e20;
-                float3 q=projected/projectedLength;
-                float3 arcNormal=cross(endpointA,endpointB);
-                bool onArc=dot(cross(endpointA,q),arcNormal)>=-1e-6
-                    &&dot(cross(q,endpointB),arcNormal)>=-1e-6;
-                if(!onArc)q=dot(p,endpointA)>dot(p,endpointB)?endpointA:endpointB;
-                float cosine=clamp(dot(p,q),-1.0,1.0);
-                float3 tangent=q-p*cosine;
-                float tangentLength=length(tangent);
-                if(tangentLength<1e-12)return 0;
-                float angle=atan2(tangentLength,cosine);
-                tangent*=angle/tangentLength;
-
-                float3 dx=dpdx-p*dot(p,dpdx),dy=dpdy-p*dot(p,dpdy);
-                float gxx=dot(dx,dx),gxy=dot(dx,dy),gyy=dot(dy,dy);
-                float bx=dot(dx,tangent),by=dot(dy,tangent);
-                float det=gxx*gyy-gxy*gxy;
-                if(det<1e-24)return 1e20;
-                float px=(bx*gyy-by*gxy)/det,py=(by*gxx-bx*gxy)/det;
-                return length(float2(px,py));
+                float signedPlane=StableDot(basis,offset,planeNormal)*inverseLength;
+                float3 distanceGradient;
+                float distanceMeters=TransportArcMeters(p,signedPlane,planeNormal,
+                    endpointA,endpointB,radius,distanceGradient);
+                float3 dx=(dpdx-p*dot(p,dpdx))*inverseLength;
+                float3 dy=(dpdy-p*dot(p,dpdy))*inverseLength;
+                float2 distanceDerivative=radius*float2(dot(dx,distanceGradient),dot(dy,distanceGradient));
+                return TransportBandCoverage(distanceMeters,widthMeters,length(distanceDerivative));
             }
 
             int WalkTransportSites(float3 basis,float3 offset,int tier,int seed)
@@ -131,9 +125,9 @@ Shader "Finity/AnalyticPlanet"
                 return abs(StableDot(basis,offset,plane))/max(length(gradient),1e-20);
             }
 
-            float TransportTierPixels(float3 basis,float3 offset,float3 dpdx,float3 dpdy,int tier)
+            float TransportTierCoverage(float3 basis,float3 offset,float3 dpdx,float3 dpdy,int tier,float radius,float widthMeters)
             {
-                float3 direction=basis-_PlanetCameraForwardLo+offset;
+                float3 direction=basis+_PlanetRadialLo+offset;
                 float2 uv=float2(atan2(direction.z,direction.x)*0.1591549431+0.5,direction.y*0.5+0.5);
                 float2 packed;
                 if(tier==1)packed=tex2Dlod(_TransportLookup0,float4(uv,0,0)).rg*255.0;
@@ -143,16 +137,16 @@ Shader "Finity/AnalyticPlanet"
                 int root=WalkTransportSites(basis,offset,tier-1,seed);
                 int2 range=_RootRanges[root];
                 float3 winner=_CellSites[root].xyz;
-                float nearest=1e20;
+                float coverage=0;
                 [loop] for(int i=0;i<range.y;i++)
                 {
                     int edgeIndex=range.x+i;
                     float3 endpointA=_TransportEdgeEndpoints[edgeIndex*2].xyz;
                     float3 endpointB=_TransportEdgeEndpoints[edgeIndex*2+1].xyz;
-                    nearest=min(nearest,ArcPixels(basis,offset,dpdx,dpdy,
-                        winner,_CellSites[_RootNeighbors[edgeIndex]].xyz,endpointA,endpointB));
+                    coverage=max(coverage,TransportArcCoverage(basis,offset,dpdx,dpdy,
+                        winner,_CellSites[_RootNeighbors[edgeIndex]].xyz,endpointA,endpointB,radius,widthMeters));
                 }
-                return nearest;
+                return coverage;
             }
 
             // Intersect the ray with the spherical surface at a height in metres.
@@ -162,46 +156,29 @@ Shader "Finity/AnalyticPlanet"
                 out float distanceMeters,out float3 offset)
             {
                 float shellRadius=_EarthRadiusMeters+shellHeightMeters;
+                float height=_PlanetAltitudeMeters-shellHeightMeters;
                 float cameraRadius=_EarthRadiusMeters+_PlanetAltitudeMeters;
-                float discriminant=shellRadius*shellRadius-cameraRadius*cameraRadius*dot(rayLocal.xy,rayLocal.xy);
-                if(discriminant<0){distanceMeters=-1;offset=0;return false;}
+                float radialDot=dot(rayLocal,_PlanetRadialView);
+                float inward=-radialDot;
+                float ratio=shellRadius/cameraRadius;
+                float3 perpendicular=cross(rayLocal,_PlanetRadialView);
+                float discriminant=ratio*ratio-dot(perpendicular,perpendicular);
+                distanceMeters=-1;offset=0;
+                if(discriminant<0 || (height>=0 && inward<=0))return false;
                 float root=sqrt(max(0,discriminant));
-                if(cameraRadius>=shellRadius)
-                    distanceMeters=(_PlanetAltitudeMeters-shellHeightMeters)*(2*_EarthRadiusMeters+_PlanetAltitudeMeters+shellHeightMeters)/
-                        max(cameraRadius*rayLocal.z+root,1e-20);
+                if(height>=0)
+                    distanceMeters=height*(1.0+ratio)/max(inward+root,1e-20);
                 else
-                    distanceMeters=cameraRadius*rayLocal.z+root;
-                if(distanceMeters<=0){offset=0;return false;}
-                float3 right=_PlanetCameraRight+_PlanetCameraRightLo;
-                float3 up=_PlanetCameraUp+_PlanetCameraUpLo;
-                float3 fullBasis=basis-_PlanetCameraForwardLo;
-                float radialResidual=cameraRadius-rayLocal.z*distanceMeters-shellRadius;
-                offset=(right*(rayLocal.x*distanceMeters)+up*(rayLocal.y*distanceMeters)+fullBasis*radialResidual)/shellRadius;
+                    distanceMeters=(-height)*(1.0+ratio)/max(root-inward,1e-20);
+                if(distanceMeters<=0)return false;
+                // Remove the radial part in camera space before transforming tiny
+                // hit offsets; never reconstruct and subtract global positions.
+                float3 tangentLocal=rayLocal-_PlanetRadialView*radialDot;
+                float3 tangent=_PlanetCameraRight*tangentLocal.x+_PlanetCameraUp*tangentLocal.y+_PlanetCameraForward*tangentLocal.z;
+                tangent+=_PlanetCameraRightLo*tangentLocal.x+_PlanetCameraUpLo*tangentLocal.y+_PlanetCameraForwardLo*tangentLocal.z;
+                float radialResidual=height+radialDot*distanceMeters;
+                offset=tangent*(distanceMeters/shellRadius)+(basis+_PlanetRadialLo)*(radialResidual/shellRadius);
                 return true;
-            }
-
-            float GroundRoadDistance(int index,float4 a,float4 b,float4 c)
-            {
-                if(index==0)return a.x;if(index==1)return a.y;if(index==2)return a.z;if(index==3)return a.w;
-                if(index==4)return b.x;if(index==5)return b.y;if(index==6)return b.z;if(index==7)return b.w;
-                if(index==8)return c.x;if(index==9)return c.y;if(index==10)return c.z;if(index==11)return c.w;
-                return 1e20;
-            }
-
-            float RoadCoverage(float distancePixels,float widthMeters,float metersPerPixel)
-            {
-                float halfWidthPixels=0.5*widthMeters/max(metersPerPixel,1e-8);
-                return 1.0-smoothstep(max(0.0,halfWidthPixels-0.5),halfWidthPixels+0.5,distancePixels);
-            }
-
-            float GridTileAxis(float coordinate,float derivative,float tileFraction)
-            {
-                derivative=max(derivative,1e-8);
-                float phase=abs(frac(coordinate+0.5)-0.5);
-                float signedEdge=(phase-tileFraction*0.5)/derivative;
-                float resolved=1.0-smoothstep(-0.5,0.5,signedEdge);
-                float average=tileFraction;
-                return lerp(resolved,average,smoothstep(0.5,1.5,derivative));
             }
 
             float FinalTileCoverage(uint leafIndex,float2 local,float2 dx,float2 dy,float2 chart,out bool isFinalLeaf)
@@ -222,30 +199,58 @@ Shader "Finity/AnalyticPlanet"
                 float alongPitch= pitch/max(alongMetric,1e-20);
                 float acrossPitch= pitch/max(acrossMetric,1e-20);
                 float tileFraction=saturate(_FinalTileSizeMeters/max(pitch,1e-8));
-                float ca=dot(local,along)/alongPitch,cb=dot(local,across)/acrossPitch;
-                float da=length(float2(dot(dx,along),dot(dy,along)))/alongPitch;
-                float db=length(float2(dot(dx,across),dot(dy,across)))/acrossPitch;
-                return GridTileAxis(ca,da,tileFraction)*GridTileAxis(cb,db,tileFraction);
+                float2 uv=float2(dot(local,along)/alongPitch,dot(local,across)/acrossPitch);
+                float2 gridDx=float2(dot(dx,along)/alongPitch,dot(dx,across)/acrossPitch);
+                float2 gridDy=float2(dot(dy,along)/alongPitch,dot(dy,across)/acrossPitch);
+                if(_AuditGridFilter==1)return GridLegacy(uv,gridDx,gridDy,tileFraction);
+                if(_AuditGridFilter==2)return GridPoint(uv.x,tileFraction)*GridPoint(uv.y,tileFraction);
+                return GridAnisotropic(uv,gridDx,gridDy,tileFraction);
+            }
+
+            float4 TransportSample(float3 rayLocal,float3 basis,int layer,bool groundHit,float groundDistance,out float shellDistance)
+            {
+                float3 shellOffset;
+                bool hit=RaySphere(rayLocal,basis,_TransportRoadHeightsMeters[layer],shellDistance,shellOffset);
+                float3 sx=ddx(shellOffset),sy=ddy(shellOffset);
+                float horizontal=length(cross(rayLocal,_PlanetRadialView))*shellDistance;
+                if(!hit || ((_TransportTierMask&(1<<layer))==0) || (groundHit&&shellDistance>=groundDistance)
+                    || (_AuditTransport==0 && horizontal<_BridgeCutoff))
+                {shellDistance=-1;return 0;}
+                float coverage=TransportTierCoverage(basis,shellOffset,sx,sy,layer+1,
+                    _EarthRadiusMeters+_TransportRoadHeightsMeters[layer],_TransportRoadWidthsMeters[layer]);
+                float3 stone=_AuditTransport!=0 ? float3(1,0,0) : float3(0.67,0.63,0.56);
+                float3 litRoad=stone*SurfaceLighting(basis+_PlanetRadialLo+shellOffset);
+                return float4(litRoad,coverage*(_AuditTransport!=0 ? _TransportRoadAlpha : 1));
             }
 
             FragmentOutput Frag(Varyings input)
             {
-                float2 screen=input.uv*2.0-1.0;
+                float2 screen=(input.uv+_AuditPixelOffset/_ScreenParams.xy)*2.0-1.0;
                 float3 rayLocal=normalize(float3(screen.x*_PlanetTanHalfFov*_PlanetAspect,screen.y*_PlanetTanHalfFov,1));
-                float3 basis=-_PlanetCameraForward;
+                float3 basis=_PlanetRadial;
                 float groundDistance;
                 float3 groundOffset;
                 bool groundHit=RaySphere(rayLocal,basis,0,groundDistance,groundOffset);
-                if(!groundHit)discard;
                 float3 dpdx=ddx(groundOffset),dpdy=ddy(groundOffset);
                 float metersPerPixel=_EarthRadiusMeters*sqrt(max(1e-20,(dot(dpdx,dpdx)+dot(dpdy,dpdy))*0.5));
-
-                float4 ground0,ground1,ground2;
+                float3 color=0;
+                if(groundHit)
+                {
                 uint leafIndex;float2 leafLocal,leafDx,leafDy,leafChart;
                 uint groundCoarse=FindAdaptiveCoarse(basis,groundOffset);
-                AdaptiveBoundaryPixels(groundCoarse,basis,groundOffset,dpdx,dpdy,
-                    ground0,ground1,ground2,leafIndex,leafLocal,leafDx,leafDy,leafChart);
-                float3 color=1.0.xxx;
+                float roads=GroundCoverage(groundCoarse,groundOffset,dpdx,dpdy,metersPerPixel,
+                    leafIndex,leafLocal,leafDx,leafDy,leafChart);
+                if(_AuditFarView==3)
+                {
+                    float lo=(leafIndex&255u)/255.0,hi=(leafIndex>>8u)/255.0;
+                    FragmentOutput diagnostic;diagnostic.color=half4(lo,hi,1,1);diagnostic.depth=0;return diagnostic;
+                }
+                if(_AuditFarView==1)
+                {
+                    float depth=(_AdaptiveNodes[leafIndex].links.z+1u)/255.0;
+                    FragmentOutput diagnostic;diagnostic.color=half4(depth,depth,depth,1);diagnostic.depth=0;return diagnostic;
+                }
+                color=1.0.xxx;
                 if(_AuditCellContainment!=0)
                 {
                     AdaptiveNode audited=_AdaptiveNodes[leafIndex];
@@ -265,38 +270,44 @@ Shader "Finity/AnalyticPlanet"
                 }
                 bool isFinalLeaf;
                 float tileCoverage=FinalTileCoverage(leafIndex,leafLocal,leafDx,leafDy,leafChart,isFinalLeaf);
+                if(_AuditFarView==2)
+                {
+                    float coverage=isFinalLeaf?tileCoverage:0.95*0.95;
+                    FragmentOutput diagnostic;diagnostic.color=half4(coverage,coverage,coverage,1);diagnostic.depth=0;return diagnostic;
+                }
                 if(isFinalLeaf)color=lerp(1.0.xxx,float3(0,0,1),tileCoverage);
-                [unroll] for(int i=0;i<12;i++)
-                {
-                    if(i>=_GroundRoadCount)continue;
-                    float pixels=GroundRoadDistance(i,ground0,ground1,ground2);
-                    float coverage=RoadCoverage(pixels,_GroundRoadWidthsMeters[i],metersPerPixel);
-                    color=lerp(color,float3(0.72,0.74,0.76),coverage);
+                color=lerp(color,float3(0.72,0.74,0.76),roads);
+                color*=SurfaceLighting(basis+_PlanetRadialLo+groundOffset);
                 }
 
-                color*=SurfaceLighting(basis-_PlanetCameraForwardLo+groundOffset);
-
-                // Transport surfaces are composited from lowest to highest shell.
-                // A shell behind the ground hit is occluded by the terrain.
-                [unroll] for(int reverse=0;reverse<3;reverse++)
+                float3 ray=mul((float3x3)UNITY_MATRIX_I_V,float3(rayLocal.xy,-rayLocal.z));
+                if(groundHit && _BridgeAir>0)
                 {
-                    int layer=2-reverse;
-                    if((_TransportTierMask&(1<<layer))==0)continue;
-                    float shellDistance;float3 shellOffset;
-                    if(!RaySphere(rayLocal,basis,_TransportRoadHeightsMeters[layer],shellDistance,shellOffset))continue;
-                    if(shellDistance>=groundDistance)continue;
-                    float3 sx=ddx(shellOffset),sy=ddy(shellOffset);
-                    float shellMetersPerPixel=(_EarthRadiusMeters+_TransportRoadHeightsMeters[layer])*
-                        sqrt(max(1e-20,(dot(sx,sx)+dot(sy,sy))*0.5));
-                    float boundary=TransportTierPixels(basis,shellOffset,sx,sy,layer+1);
-                    float coverage=RoadCoverage(boundary,_TransportRoadWidthsMeters[layer],shellMetersPerPixel);
-                    float3 litRoad=float3(1,0,0)*SurfaceLighting(basis-_PlanetCameraForwardLo+shellOffset);
-                    color=lerp(color,litRoad,coverage*_TransportRoadAlpha);
+                    float3 p=_WorldSpaceCameraPos+ray*groundDistance;
+                    float3 light=float3(0.29,0.36,0.43)+BridgeSun(p)*saturate(_BridgeLight.y)*_PlanetSunColor;
+                    float3 soil=float3(0.49,0.477,0.429)*light;
+                    color=lerp(color,soil,_BridgeAir);
                 }
-
-                float3 direction=basis-_PlanetCameraForwardLo+groundOffset;
-                float4 clipPosition=UnityWorldToClipPos(direction*_PlanetRadius);
+                float d0,d1,d2;
+                float4 road0=TransportSample(rayLocal,basis,0,groundHit,groundDistance,d0);
+                float4 road1=TransportSample(rayLocal,basis,1,groundHit,groundDistance,d1);
+                float4 road2=TransportSample(rayLocal,basis,2,groundHit,groundDistance,d2);
+                bool anyRoad=(d0>0&&road0.a>1e-5)||(d1>0&&road1.a>1e-5)||(d2>0&&road2.a>1e-5);
+                if(!groundHit&&!anyRoad&&_BridgeAir<=0)discard;
+                float surfaceDistance=groundHit?groundDistance:1e30;
+                if(d0>0&&road0.a>1e-5)surfaceDistance=min(surfaceDistance,d0);
+                if(d1>0&&road1.a>1e-5)surfaceDistance=min(surfaceDistance,d1);
+                if(d2>0&&road2.a>1e-5)surfaceDistance=min(surfaceDistance,d2);
+                [unroll] for(int rank=0;rank<3;rank++)
+                {
+                    if(d0>=d1&&d0>=d2){if(d0>0)color=lerp(color,road0.rgb,road0.a);d0=-2;}
+                    else if(d1>=d2){if(d1>0)color=lerp(color,road1.rgb,road1.a);d1=-2;}
+                    else{if(d2>0)color=lerp(color,road2.rgb,road2.a);d2=-2;}
+                }
+                // Local Unity geometry and analytic intersections share metre depth.
+                float4 clipPosition=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*surfaceDistance,1));
                 FragmentOutput output;
+                if(_BridgeAir>0) color=BridgeHaze(color,ray,surfaceDistance);
                 output.color=half4(color,1);
                 output.depth=clipPosition.z/clipPosition.w;
                 #if !UNITY_REVERSED_Z

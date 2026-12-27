@@ -11,6 +11,41 @@ public static class GridRenderCheck
     const BindingFlags F=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
     static object Call(object o,string n)=>o.GetType().GetMethod(n,F).Invoke(o,null);
     static void Drain(IEnumerator e){int i=0;while(e.MoveNext()){if(++i>100000)throw new Exception("startup coroutine did not complete");if(e.Current is IEnumerator n)Drain(n);}}
+    // Validate the published GPU topology here instead of doing 22 million
+    // reference dot products each time a player enters the world.
+    static void CheckNeighbors(Vector4[] sites,Vector2Int[] ranges,int[] neighbors,int first,int end)
+    {
+        const int probes=4096;
+        double goldenAngle=Math.PI*(3-Math.Sqrt(5));
+        for(int i=0;i<probes;i++)
+        {
+            float z=1-2*((i+0.5f)/probes),r=Mathf.Sqrt(Mathf.Max(0,1-z*z)),a=(float)(i*goldenAngle);
+            var d=new Vector3(r*Mathf.Cos(a),z,r*Mathf.Sin(a));
+            float Score(int site)=>Vector3.Dot(d,(Vector3)sites[site]);
+            int best=-1,second=-1;
+            for(int j=first;j<end;j++)
+            {
+                if(best<0 || Score(j)>Score(best)){second=best;best=j;}
+                else if(second<0 || Score(j)>Score(second))second=j;
+            }
+            int current=first+(i*73+19)%(end-first);
+            for(int step=0;step<256;step++)
+            {
+                var range=ranges[current];
+                int next=current;
+                for(int j=range.x;j<range.x+range.y;j++)
+                    if(Score(neighbors[j])>Score(current)){next=neighbors[j];break;}
+                if(next==current)break;
+                current=next;
+            }
+            var adjacent=ranges[current];
+            int runnerUp=neighbors[adjacent.x];
+            for(int j=adjacent.x+1;j<adjacent.x+adjacent.y;j++)
+                if(Score(neighbors[j])>Score(runnerUp))runnerUp=neighbors[j];
+            if(current!=best || runnerUp!=second)throw new Exception($"Root adjacency mismatch {first} probe {i}");
+        }
+        Debug.Log($"[LayeredRoadCheck] sites={end-first} nearestPairProbes={probes} OK");
+    }
     public static void Run()
     {
         bool unityError=false;
@@ -22,9 +57,11 @@ public static class GridRenderCheck
             asm.GetType("FinityDemo.OrbitPreviewBootstrap").GetMethod("CreatePreview",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,null);
             var camera=GameObject.Find("Orbit Camera").GetComponent<Camera>();
             var controller=camera.GetComponent(asm.GetType("FinityDemo.OrbitPreviewController"));Call(controller,"Awake");
+            var view=(FinityDemo.OrbitPreviewController)controller;
             var network=GameObject.Find("Finity Orbit Preview").GetComponent(asm.GetType("FinityDemo.SphericalRoadNetwork"));
             Drain((IEnumerator)Call(network,"Start"));
             var material=GameObject.Find("Planet Ray Proxy").GetComponent<Renderer>().sharedMaterial;
+            material.SetInt("_AuditTransport",1);
             // Geometry/color classification is independent of the sun direction.
             // LightingRenderCheck validates normal runtime illumination separately.
             material.SetFloat("_PlanetAmbientLight",1f);material.SetColor("_PlanetSunColor",Color.black);
@@ -39,6 +76,7 @@ public static class GridRenderCheck
             for(int tier=0;tier<3;tier++)
             {
                 int first=bases[tier],end=first+tierCounts[tier];
+                CheckNeighbors(sites,ranges,neighbors,first,end);
                 for(int site=first;site<end;site++)
                 {
                     Vector2Int range=ranges[site];
@@ -78,8 +116,7 @@ public static class GridRenderCheck
             int blueNear=0,whiteNear=0,redFar=0,grayFar=0;
             foreach(float altitudeMeters in new[]{50f,200000f})
             {
-                float altitudeWorld=altitudeMeters*(float)(10.0/6371000.0);
-                controller.GetType().GetField("altitude",F).SetValue(controller,altitudeWorld);Call(controller,"UpdateCamera");
+                view.SetAltitudeMeters(altitudeMeters);
                 for(int i=0;i<5;i++)camera.Render();
                 RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
                 var pixels=tex.GetPixels32();int blue=0,white=0,gray=0,red=0;
@@ -98,7 +135,7 @@ public static class GridRenderCheck
             if(blueNear<100||whiteNear<100)throw new Exception("Final blue tiles or pure-white gaps were not visible at near altitude");
             if(redFar<1&&grayFar<1)throw new Exception("No fixed-width road surface was detected at elevated test altitude");
             var cache=network.GetType().GetField("adaptiveCache",F).GetValue(network);
-            var counter=(ComputeBuffer)cache.GetType().GetProperty("Counters").GetValue(cache);var stats=new uint[8];counter.GetData(stats);
+            var stats=new uint[8];((FinityDemo.AdaptiveCellCache)cache).Counters.CopyTo(stats);
             Debug.Log($"[LayeredRoadCheck] leaves={stats[1]} depth={stats[2]} budgetRejects={stats[5]} precisionRejects={stats[6]}");
             material.SetInt("_AuditCellContainment",1);
             material.SetInt("_AuditApproximateLookup",1);
@@ -118,18 +155,44 @@ public static class GridRenderCheck
                 if(invalid!=0)throw new Exception("Pixel query escaped its selected leaf polygon");
             }
             material.SetInt("_AuditCellContainment",0);
-            controller.GetType().GetField("altitude",F).SetValue(controller,2f);Call(controller,"UpdateCamera");
+            view.SetAltitudeMeters(1274200);
             for(int tier=0;tier<3;tier++)
             {
-                material.SetInt("_TransportTierMask",1<<tier);int redTotal=0;
+                // At 1274 km altitude one pixel is ~1.9 km. Test subpixel coverage
+                // against a matched unlit, road-free frame, not a solid-red threshold.
+                int changed=0,peak=0;
                 foreach(var rotation in new[]{Quaternion.Euler(20,-55,0),Quaternion.Euler(-40,130,0)})
                 {
-                    controller.GetType().GetField("orbitRotation",F).SetValue(controller,rotation);Call(controller,"UpdateCamera");camera.Render();
+                    controller.GetType().GetField("orbitRotation",F).SetValue(controller,rotation);
+                    Call(controller,"UpdateCamera");
+                    material.SetInt("_TransportTierMask",0);
+                    for(int i=0;i<4;i++)camera.Render();
                     RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
-                    foreach(var p in tex.GetPixels32())if(p.r>235&&p.g<220&&p.b<220)redTotal++;
+                    var baseline=tex.GetPixels32();
+                    material.SetInt("_TransportTierMask",1<<tier);
+                    camera.Render();
+                    RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
+                    var overlay=tex.GetPixels32();
+                    for(int i=0;i<overlay.Length;i++)
+                    {
+                        int delta=overlay[i].r-overlay[i].g-baseline[i].r+baseline[i].g;
+                        if(delta>=2)changed++;
+                        peak=Math.Max(peak,delta);
+                    }
                 }
-                Debug.Log($"[LayeredRoadCheck] transportTier={tier+1} sites={tierCounts[tier]} isolatedRedPixels={redTotal}");
-                if(redTotal==0)throw new Exception("An isolated transport tier produced no visible roads");
+                Debug.Log($"[LayeredRoadCheck] transportTier={tier+1} isolatedPixels={changed} peakRedDelta={peak}");
+                if(changed<100)throw new Exception("Missing subpixel transport coverage");
+
+                // Also aim at a known arc midpoint at a resolved scale.
+                int edge=ranges[bases[tier]].x;
+                Vector3 a=edgeEndpoints[edge*2], b=edgeEndpoints[edge*2+1];
+                controller.GetType().GetField("orbitRotation",F).SetValue(controller,Quaternion.LookRotation(-(a+b),b-a));
+                view.SetAltitudeMeters(10000);
+                for(int i=0;i<4;i++)camera.Render();
+                RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
+                var mid=tex.GetPixels32()[384*768+384];
+                if(mid.r-mid.g<90)throw new Exception($"Tier {tier} missing at known midpoint: {mid}");
+                view.SetAltitudeMeters(1274200);
             }
             material.SetInt("_TransportTierMask",7);
             var metric=AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Editor/RoadMetricAudit.compute");
@@ -156,7 +219,7 @@ public static class GridRenderCheck
             Vector3 vb=((Vector3)frame[2]+qb.x*(Vector3)frame[0]+qb.y*(Vector3)frame[1]).normalized;
             Vector3 center=(va+vb).normalized,tangent=(vb-va).normalized;
             controller.GetType().GetField("orbitRotation",F).SetValue(controller,Quaternion.LookRotation(-center,tangent));
-            controller.GetType().GetField("altitude",F).SetValue(controller,150f*10f/6371000f);Call(controller,"UpdateCamera");
+            view.SetAltitudeMeters(150);
             material.SetInt("_TransportTierMask",0);
             for(int i=0;i<5;i++)camera.Render();
             RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();

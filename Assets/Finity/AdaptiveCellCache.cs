@@ -1,13 +1,10 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace FinityDemo
 {
-    // One configuration for the cached prefix. The future non-partitioning
-    // transport prefix should use this value rather than another independent knob.
+    // Ground subdivision and elevated transport use independent seeds and levels.
     public static class PlanetDetail
     {
         public const int NonPartitioningTransportLayers = 3;
@@ -19,6 +16,7 @@ namespace FinityDemo
         public const int TargetVisibleCells = 1500;
         public const float AreaAllowance = 1.35f;
         public const float MergeRatio = 0.55f;
+        public const float ProjectedAspectLimit = 16f;
         public const double EarthRadiusMeters = 6371000.0;
         public const float TransportRoadAlpha = 0.45f;
         public static readonly float[] TransportRoadWidthsMeters = { 300f, 200f, 100f };
@@ -44,201 +42,291 @@ namespace FinityDemo
         public ComputeBuffer Planes { get; private set; }
         public ComputeBuffer RoadEdges { get; private set; }
         public ComputeBuffer Frames { get; private set; }
-        public ComputeBuffer Counters { get; private set; }
+        public ReadOnlySpan<uint> Counters => stats;
+        public ReadOnlySpan<float> ProjectedAreas => projectedAreas;
+        readonly float[] projectedAreas;
         public int RootCount { get; private set; }
         public int Capacity { get; private set; }
-        public string Status { get; private set; } = "Adaptive GPU cells";
+        public string Status { get; private set; } = "Adaptive cells";
         public int TargetCells = PlanetDetail.TargetVisibleCells;
         public int MaxLevels = PlanetDetail.MaxLevels;
         public float Allowance = PlanetDetail.AreaAllowance;
+        public float ProjectedAspectLimit = PlanetDetail.ProjectedAspectLimit;
+        float lastProjectedAspectLimit=float.NaN;
         public bool Frozen;
 
-        ComputeBuffer freeBlocks;
-        ComputeBuffer domainLow, chartCamera;
-        Vector4[] chartFrames, chartCameraData;
-        double lastRx = double.NaN, lastRy, lastRz, lastUx, lastUy, lastUz, lastFx, lastFy, lastFz;
-        float lastAltitude;
-        ComputeShader compute;
-        Material material;
-        int resetKernel, evaluateKernel, pruneKernel;
-        bool readbackPending, disposed;
-        AsyncGPUReadbackRequest pendingReadback;
-        float nextReadback;
-        Vector3 lastPosition;
-        Quaternion lastRotation;
-        Vector4 lastProjection;
-        Vector4 lastSettings;
-        int settleUpdates;
+        readonly PlanetCells cells;
+        readonly CellProjection projection = new CellProjection();
+        readonly AdaptiveCellNode[] nodes;
+        readonly Vector2[] vertices, lows;
+        readonly Vector4[] planes, edges;
+        readonly int[] free = new int[PlanetDetail.ChildGroupBudget];
+        readonly uint[] stats = new uint[8];
+        readonly bool[] dirtyGroups = new bool[PlanetDetail.ChildGroupBudget];
+        const int PageSize = 32;
+        readonly bool[] dirtyPlanes, dirtyPages;
+        readonly ComputeBuffer domainLow, chartCamera;
+        readonly Vector4[] chartFrames, chartCameraData;
+        readonly Material material;
+        PlanetVector lastNormal, lastRight, lastForward;
+        double lastHeight;
+        public int ChartUploadCount { get; private set; }
+        public long GeometryUploadBytes { get; private set; }
+        public long BufferUploadBytes { get; private set; }
+        public ReadOnlySpan<int> FreeBlocks => free.AsSpan(0,(int)stats[0]);
+        bool disposed;
+        float nextStatus;
+        Vector4 lastProjection, lastSettings;
+        int settleUpdates, highestBlock;
         bool hasView;
+        const int Stride = PlanetDetail.PolygonCapacity;
 
-        public AdaptiveCellCache(Material material, List<Vector2Int> ranges, List<Vector4> worldVertices, int seed)
+        public AdaptiveCellCache(Material material, PlanetCells cells)
         {
             this.material = material;
-            RootCount = ranges.Count;
-            Capacity = RootCount + PlanetDetail.ChildGroupBudget * 4;
-            if (!SystemInfo.supportsComputeShaders) throw new NotSupportedException("Adaptive cells require compute shader support");
-            var asset = Resources.Load<ComputeShader>("AdaptiveCells");
-            if (asset == null) throw new InvalidOperationException("AdaptiveCells compute shader missing");
-            compute = UnityEngine.Object.Instantiate(asset);
-            var nodes = new AdaptiveCellNode[Capacity];
-            var vertices = new Vector2[Capacity * PlanetDetail.PolygonCapacity];
-            var frames = new Vector4[RootCount * 3];
-            for (int id = 0; id < RootCount; id++)
-            {
-                Vector2Int range = ranges[id];
-                if (range.y < 3 || range.y + 3 * (PlanetDetail.MaxLevels - PlanetDetail.PrecomputedLevels) > PlanetDetail.PolygonCapacity)
-                    throw new InvalidOperationException("Adaptive polygon capacity exceeded");
-                Vector3 center = Vector3.zero;
-                for (int i = 0; i < range.y; i++) center += (Vector3)worldVertices[range.x + i];
-                center.Normalize();
-                Vector3 x = Vector3.Cross(Mathf.Abs(center.y) < 0.9f ? Vector3.up : Vector3.right, center).normalized;
-                Vector3 y = Vector3.Cross(center, x);
-                frames[id * 3] = x; frames[id * 3 + 1] = y; frames[id * 3 + 2] = center;
-                var p = new Vector2[range.y];
-                Vector2 lo = new Vector2(float.MaxValue, float.MaxValue), hi = -lo;
-                for (int i = 0; i < range.y; i++)
-                {
-                    Vector3 v = worldVertices[range.x + i];
-                    double denominator = Dot(v, center);
-                    if (denominator < 0.5) throw new InvalidOperationException("Coarse cell outside stable chart");
-                    p[i] = new Vector2((float)(Dot(v, x) / denominator), (float)(Dot(v, y) / denominator));
-                    lo = Vector2.Min(lo, p[i]); hi = Vector2.Max(hi, p[i]);
-                }
-                Vector2 origin = (lo + hi) * 0.5f;
-                float scale = Mathf.Max(hi.x - lo.x, hi.y - lo.y) * 0.5f;
-                if (scale <= 0) throw new InvalidOperationException("Degenerate coarse cell");
-                for (int i = 0; i < range.y; i++) vertices[id * PlanetDetail.PolygonCapacity + i] = (p[i] - origin) / scale;
-                nodes[id] = new AdaptiveCellNode {
-                    domain = new Vector4(origin.x, origin.y, scale, 0), parent = uint.MaxValue,
-                    level = PlanetDetail.PrecomputedLevels - 1, coarse = (uint)id, allocated = 1,
-                    count = (uint)range.y, pathLow = (uint)id
-                };
-            }
-            Nodes = new ComputeBuffer(Capacity, 64); Nodes.SetData(nodes);
-            Vertices = new ComputeBuffer(vertices.Length, 8); Vertices.SetData(vertices);
-            Planes = new ComputeBuffer(Capacity * 6, 16);
-            RoadEdges = new ComputeBuffer(Capacity * 6, 16);
-            Frames = new ComputeBuffer(frames.Length, 16); Frames.SetData(frames);
-            chartFrames = frames;
-            chartCameraData = new Vector4[RootCount * 2];
-            chartCamera = new ComputeBuffer(chartCameraData.Length, 16);
-            domainLow = new ComputeBuffer(Capacity, 8);
-            domainLow.SetData(new Vector2[Capacity]);
-            material.SetBuffer("_ChartCamera", chartCamera);
-            material.SetBuffer("_DomainLow", domainLow);
-            Counters = new ComputeBuffer(8, 4);
-            Counters.SetData(new uint[] { PlanetDetail.ChildGroupBudget, 0, 0, 0, 0, 0, 0, 0 });
-            freeBlocks = new ComputeBuffer(PlanetDetail.ChildGroupBudget, 4);
-            var free = new uint[PlanetDetail.ChildGroupBudget];
-            for (uint i = 0; i < free.Length; i++) free[i] = (uint)free.Length - 1 - i;
-            freeBlocks.SetData(free);
-            resetKernel = compute.FindKernel("ResetStats"); evaluateKernel = compute.FindKernel("Evaluate"); pruneKernel = compute.FindKernel("Prune");
-            foreach (int kernel in new[] { resetKernel, evaluateKernel, pruneKernel })
-            {
-                compute.SetBuffer(kernel, "_Nodes", Nodes); compute.SetBuffer(kernel, "_Vertices", Vertices);
-                compute.SetBuffer(kernel, "_Planes", Planes); compute.SetBuffer(kernel, "_RoadEdges", RoadEdges); compute.SetBuffer(kernel, "_Frames", Frames);
-                compute.SetBuffer(kernel, "_Counters", Counters); compute.SetBuffer(kernel, "_FreeBlocks", freeBlocks);
-                compute.SetBuffer(kernel, "_ChartCamera", chartCamera); compute.SetBuffer(kernel, "_DomainLow", domainLow);
-            }
-            compute.SetInt("_RootCount", RootCount); compute.SetInt("_Capacity", Capacity);
-            compute.SetInt("_Seed", seed);
+            this.cells = cells;
+            RootCount = cells.Roots.Length;
+            Capacity = RootCount + PlanetDetail.ChildGroupBudget*4;
+            nodes = new AdaptiveCellNode[Capacity];
+            projectedAreas = new float[Capacity];
+            vertices = new Vector2[Capacity*Stride];
+            planes = new Vector4[Capacity*6];
+            edges = new Vector4[Capacity*6];
+            lows = new Vector2[Capacity];
+            dirtyPlanes = new bool[Capacity];
+            dirtyPages = new bool[(Capacity+PageSize-1)/PageSize];
+            cells.Roots.CopyTo(nodes,0);
+            cells.Vertices.CopyTo(vertices,0);
+            chartFrames = cells.Frames;
+            Nodes = new ComputeBuffer(Capacity,64);
+            Nodes.SetData(nodes);
+            Vertices = new ComputeBuffer(vertices.Length,8);
+            Vertices.SetData(cells.Vertices);
+            Planes = new ComputeBuffer(planes.Length,16);
+            RoadEdges = new ComputeBuffer(edges.Length,16);
+            Frames = new ComputeBuffer(chartFrames.Length,16);
+            Frames.SetData(chartFrames);
+            chartCameraData = new Vector4[RootCount*2];
+            chartCamera = new ComputeBuffer(chartCameraData.Length,16);
+            domainLow = new ComputeBuffer(Capacity,8);
+            domainLow.SetData(lows);
+            material.SetBuffer("_ChartCamera",chartCamera);
+            material.SetBuffer("_DomainLow",domainLow);
+            stats[0] = (uint)free.Length;
+            for (int i=0;i<free.Length;i++) free[i] = free.Length-1-i;
             material.SetBuffer("_AdaptiveNodes", Nodes); material.SetBuffer("_AdaptivePlanes", Planes);
             material.SetBuffer("_AdaptiveRoadEdges", RoadEdges);
             material.SetBuffer("_AdaptiveVertices", Vertices); material.SetBuffer("_CoarseFrames", Frames);
             material.SetInt("_AdaptiveRootCount", RootCount);
             material.SetInt("_AdaptiveMaxLevels", PlanetDetail.MaxLevels);
-            material.SetInt("_AdaptiveSeed", seed); material.SetInt("_AdaptiveReady", 1);
+            material.SetInt("_AdaptiveReady",1);
         }
 
-        static double Dot(Vector3 a, Vector3 b) => (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z;
-
-        bool UpdateChartCamera(Camera camera)
+        void UploadCharts(PlanetVector normal)
         {
-            var t = camera.transform;
-            double rx=t.right.x, ry=t.right.y, rz=t.right.z, ux=t.up.x, uy=t.up.y, uz=t.up.z;
-            double fx=t.forward.x, fy=t.forward.y, fz=t.forward.z;
-            var controller = camera.GetComponent<OrbitPreviewController>();
-            if (controller != null) controller.GetFrame(out rx,out ry,out rz,out ux,out uy,out uz,out fx,out fy,out fz);
-            float altitude = controller != null ? controller.Altitude : camera.transform.position.magnitude - OrbitPreviewController.PlanetRadius;
-            bool changed = rx!=lastRx || ry!=lastRy || rz!=lastRz || ux!=lastUx || uy!=lastUy || uz!=lastUz
-                || fx!=lastFx || fy!=lastFy || fz!=lastFz || altitude!=lastAltitude;
-            if (!changed) return false;
-            lastRx=rx; lastRy=ry; lastRz=rz; lastUx=ux; lastUy=uy; lastUz=uz; lastFx=fx; lastFy=fy; lastFz=fz; lastAltitude=altitude;
+            double nx = normal.X, ny = normal.Y, nz = normal.Z;
             for (int i=0;i<RootCount;i++)
             {
                 Vector4 x=chartFrames[i*3], y=chartFrames[i*3+1], z=chartFrames[i*3+2];
-                double d=-(fx*z.x+fy*z.y+fz*z.z);
+                double d=nx*z.x+ny*z.y+nz*z.z;
                 double safe = Math.Abs(d)>1e-15 ? d : (d>=0 ? 1e-15 : -1e-15);
-                double qx=-(fx*x.x+fy*x.y+fz*x.z)/safe, qy=-(fx*y.x+fy*y.y+fz*y.z)/safe;
+                double qx=(nx*x.x+ny*x.y+nz*x.z)/safe, qy=(nx*y.x+ny*y.y+nz*y.z)/safe;
                 float hx=(float)qx, hy=(float)qy;
                 chartCameraData[i*2]=new Vector4(hx,hy,(float)(qx-hx),(float)(qy-hy));
                 chartCameraData[i*2+1]=new Vector4((float)d,0,0,0);
             }
             chartCamera.SetData(chartCameraData);
-            material.SetVector("_PlanetCameraRight", new Vector3((float)rx,(float)ry,(float)rz));
-            material.SetVector("_PlanetCameraUp", new Vector3((float)ux,(float)uy,(float)uz));
-            material.SetVector("_PlanetCameraForward", new Vector3((float)fx,(float)fy,(float)fz));
-            material.SetVector("_PlanetCameraRightLo", new Vector3((float)(rx-(double)(float)rx),(float)(ry-(double)(float)ry),(float)(rz-(double)(float)rz)));
-            material.SetVector("_PlanetCameraUpLo", new Vector3((float)(ux-(double)(float)ux),(float)(uy-(double)(float)uy),(float)(uz-(double)(float)uz)));
-            material.SetVector("_PlanetCameraForwardLo", new Vector3((float)(fx-(double)(float)fx),(float)(fy-(double)(float)fy),(float)(fz-(double)(float)fz)));
-            compute.SetFloat("_CameraAltitude", altitude);
+            BufferUploadBytes += chartCameraData.Length*16;
+            ChartUploadCount++;
+        }
+
+        // Only a change in surface normal invalidates the 4096 chart projections.
+        bool UpdateView(OrbitPreviewController view)
+        {
+            var n = view.Normal;
+            var r = view.Right;
+            var u = view.Up;
+            var f = view.Forward;
+            bool moved = (n - lastNormal).LengthSquared != 0;
+            if (!moved && view.AltitudeMeters == lastHeight &&
+                (r - lastRight).LengthSquared == 0 && (f - lastForward).LengthSquared == 0) return false;
+            if (moved) UploadCharts(n);
+            lastNormal = n; lastRight = r; lastForward = f; lastHeight = view.AltitudeMeters;
+
+            material.SetVector("_PlanetCameraRight", r.Float);
+            material.SetVector("_PlanetCameraUp", u.Float);
+            material.SetVector("_PlanetCameraForward", f.Float);
+            material.SetVector("_PlanetCameraRightLo", r.Residual);
+            material.SetVector("_PlanetCameraUpLo", u.Residual);
+            material.SetVector("_PlanetCameraForwardLo", f.Residual);
+            material.SetVector("_PlanetRadial", n.Float);
+            material.SetVector("_PlanetRadialLo", n.Residual);
+            material.SetVector("_PlanetRadialView", new Vector3((float)n.Dot(r), (float)n.Dot(u), (float)n.Dot(f)));
+            material.SetFloat("_PlanetAltitudeMeters", (float)lastHeight);
             return true;
         }
 
-        // Camera.onPreCull: projection upload precedes both scheduling and drawing.
-        public void UpdateForCamera(Camera camera, float radius)
+        public void UpdateForCamera(Camera camera)
         {
-            if (disposed || camera == null) return;
-            bool preciseViewChanged = UpdateChartCamera(camera);
+            if (disposed || camera == null || !camera.TryGetComponent(out OrbitPreviewController view)) return;
+            GeometryUploadBytes = BufferUploadBytes = 0;
+            bool preciseViewChanged = UpdateView(view);
+            float tan = Mathf.Tan(camera.fieldOfView * Mathf.Deg2Rad * 0.5f);
+            var projectionParams = new Vector4(tan, camera.aspect, camera.pixelWidth, camera.pixelHeight);
+            material.SetFloat("_PlanetTanHalfFov", tan);
+            material.SetFloat("_PlanetAspect", camera.aspect);
             if (Frozen)
             {
                 if (preciseViewChanged) hasView = false;
                 return;
             }
             MaxLevels = Mathf.Clamp(MaxLevels, PlanetDetail.PrecomputedLevels, PlanetDetail.MaxLevels);
-            var t = camera.transform;
-            float tan = Mathf.Tan(camera.fieldOfView * Mathf.Deg2Rad * 0.5f);
-            var projection = new Vector4(tan, camera.aspect, camera.pixelWidth, camera.pixelHeight);
-            var settings = new Vector4(MaxLevels, TargetCells, Allowance, radius);
-            if (!hasView || preciseViewChanged || !lastPosition.Equals(t.position) || !lastRotation.Equals(t.rotation)
-                || !lastProjection.Equals(projection) || !lastSettings.Equals(settings))
+            var settings = new Vector4(MaxLevels, TargetCells, Allowance, camera.nearClipPlane);
+            if (!hasView || preciseViewChanged
+                || !lastProjection.Equals(projectionParams) || !lastSettings.Equals(settings) || lastProjectedAspectLimit!=ProjectedAspectLimit)
             {
                 hasView = true; settleUpdates = 3;
-                lastPosition = t.position; lastRotation = t.rotation;
-                lastProjection = projection; lastSettings = settings;
+                lastProjection = projectionParams; lastSettings = settings;
+                lastProjectedAspectLimit=ProjectedAspectLimit;
             }
             if (settleUpdates <= 0) return;
             settleUpdates--;
-            compute.SetVector("_CameraPosition", t.position);
-            compute.SetVector("_CameraRight", t.right); compute.SetVector("_CameraUp", t.up); compute.SetVector("_CameraForward", t.forward);
-            compute.SetVector("_Projection", new Vector4(tan, camera.aspect, camera.pixelWidth, camera.pixelHeight));
-            float threshold = camera.pixelWidth * (float)camera.pixelHeight / Mathf.Max(1, TargetCells) * Mathf.Max(1, Allowance);
-            compute.SetVector("_Thresholds", new Vector4(threshold, threshold * PlanetDetail.MergeRatio, radius, camera.nearClipPlane));
-            compute.SetInt("_MaxLevels", MaxLevels);
-            compute.Dispatch(resetKernel, 1, 1, 1);
-            for (int level = PlanetDetail.PrecomputedLevels - 1; level < PlanetDetail.MaxLevels; level++)
+            float threshold = camera.pixelWidth*(float)camera.pixelHeight/Mathf.Max(1,TargetCells)*Mathf.Max(1,Allowance);
+            projection.Configure(view,projectionParams,camera.nearClipPlane,ProjectedAspectLimit);
+            Array.Clear(stats,1,7);
+
+            highestBlock = 0;
+            for (int i=0;i<RootCount;i++) Visit(i,threshold);
+            int used = RootCount+4*highestBlock;
+            if (stats[3] != 0)
             {
-                compute.SetInt("_Level", level);
-                compute.Dispatch(evaluateKernel, (Capacity + 63) / 64, 1, 1);
+                UploadChanges(dirtyGroups, highestBlock, true);
+                UploadChanges(dirtyPlanes, used, false);
             }
-            // Children are invalidated and freed before their parent groups.
-            // Slots become reusable only in the next camera update.
-            for (int level = PlanetDetail.MaxLevels - 2; level >= PlanetDetail.PrecomputedLevels - 1; level--)
+            // Publish links last, including pages that were freed above the new high water mark.
+            for (int i=0; i<dirtyPages.Length;)
             {
-                compute.SetInt("_Level", level);
-                compute.Dispatch(pruneKernel, (Capacity + 63) / 64, 1, 1);
+                if (!dirtyPages[i]) { i++; continue; }
+                int start = i*PageSize;
+                while (i<dirtyPages.Length && dirtyPages[i]) dirtyPages[i++] = false;
+                int count = Math.Min(Capacity,i*PageSize)-start;
+                Nodes.SetData(nodes,start,start,count);
+                BufferUploadBytes += count*64;
             }
-            if (Application.isPlaying && !readbackPending && Time.unscaledTime >= nextReadback && SystemInfo.supportsAsyncGPUReadback)
+            BufferUploadBytes += GeometryUploadBytes;
+            if (stats[3]==0 && stats[4]==0) settleUpdates = 0;
+            if (Time.unscaledTime >= nextStatus)
             {
-                readbackPending = true; nextReadback = Time.unscaledTime + 0.5f;
-                pendingReadback = AsyncGPUReadback.Request(Counters, request => {
-                    readbackPending = false;
-                    if (disposed || request.hasError) return;
-                    var data = request.GetData<uint>();
-                    Status = $"GPU cells {data[1]:N0} | depth {data[2]} / {MaxLevels} | cache groups {PlanetDetail.ChildGroupBudget - data[0]:N0}";
-                    if (data[5] > 0) Status += " | budget limit";
-                    if (data[6] > 0) Status += " | precision limit";
-                });
+                nextStatus = Time.unscaledTime+0.5f;
+                Status = $"Cells {stats[1]:N0} | depth {stats[2]} / {MaxLevels} | cache groups {free.Length-stats[0]:N0}";
+                if (stats[5] > 0) Status += " | budget limit";
+                if (stats[6] > 0) Status += " | precision limit";
+            }
+        }
+
+        void Visit(int index, float threshold)
+        {
+            ref var node = ref nodes[index];
+            float area = projection.Area(node,lows[index],vertices,index*Stride,chartFrames,chartCameraData);
+            // Projected area changes with every turn. Only publish changes to visibility or topology.
+            projectedAreas[index] = area;
+            uint active = area > 0 ? 1u : 0u;
+            if (node.active != active) dirtyPages[index/PageSize] = true;
+            node.active = active;
+            node.expanded = 0;
+            if (node.active != 0)
+            {
+                stats[7]++;
+                float limit = node.children == 0 ? threshold : threshold*PlanetDetail.MergeRatio;
+                if (area > limit && node.level+1 < MaxLevels && (node.children != 0 || Split(index)))
+                {
+                    node.expanded = 1;
+                    int first = RootCount+4*((int)node.children-1);
+                    highestBlock = Math.Max(highestBlock,(int)node.children);
+                    for (int c=0;c<4;c++) Visit(first+c,threshold);
+                    return;
+                }
+                stats[1]++;
+                stats[2] = Math.Max(stats[2],node.level+1);
+            }
+            if (node.children != 0) Collapse(index);
+        }
+
+        void Collapse(int index)
+        {
+            int block = (int)nodes[index].children-1;
+            int first = RootCount+block*4;
+            for (int i=first;i<first+4;i++)
+            {
+                if (nodes[i].children != 0) Collapse(i);
+                nodes[i] = default;
+                projectedAreas[i] = 0;
+            }
+            dirtyPages[index/PageSize] = dirtyPages[first/PageSize] = true;
+            free[stats[0]++] = block;
+            nodes[index].children = 0;
+            stats[4]++;
+        }
+
+        bool Split(int index)
+        {
+            if (stats[0]==0) { stats[5]++; return false; }
+            ref var parent = ref nodes[index];
+            var polygon = vertices.AsSpan(index*Stride,(int)parent.count);
+            var lines = planes.AsSpan(index*6,6);
+            var roads = edges.AsSpan(index*6,6);
+            if (!CellSubdivision.Planes(parent,polygon,cells.Seed,lines)) { stats[6]++; return false; }
+            int block = free[stats[0]-1];
+            int first = RootCount+block*4;
+            for (int c=0;c<4;c++)
+            {
+                int id = first+c;
+                if (!CellSubdivision.Child(parent,lows[index],polygon,lines,c,vertices.AsSpan(id*Stride,Stride),
+                    out nodes[id],out lows[id],roads))
+                {
+                    Array.Clear(nodes,first,4);
+                    stats[6]++;
+                    return false;
+                }
+                nodes[id].parent = (uint)index;
+            }
+            stats[0]--;
+            stats[3]++;
+            dirtyPages[index/PageSize] = dirtyPages[first/PageSize] = true;
+            dirtyGroups[block] = true;
+            dirtyPlanes[index] = true;
+            parent.children = (uint)block+1;
+            return true;
+        }
+
+        // Batch adjacent writes. A small gap costs less than another driver call.
+        void UploadChanges(bool[] dirty, int end, bool groups)
+        {
+            int i = 0;
+            while (i < end)
+            {
+                while (i<end && !dirty[i]) i++;
+                if (i==end) break;
+                int start = i, last = i;
+                while (i<end && i-last <= (groups ? 1 : 8))
+                {
+                    if (dirty[i]) { last = i; dirty[i] = false; }
+                    i++;
+                }
+                int count = last-start+1;
+                if (groups)
+                {
+                    int first = RootCount+start*4;
+                    Vertices.SetData(vertices,first*Stride,first*Stride,count*4*Stride);
+                    domainLow.SetData(lows,first,first,count*4);
+                    GeometryUploadBytes += count*4*(Stride+1)*8;
+                }
+                else
+                {
+                    Planes.SetData(planes,start*6,start*6,count*6);
+                    RoadEdges.SetData(edges,start*6,start*6,count*6);
+                    GeometryUploadBytes += count*6*32;
+                }
             }
         }
 
@@ -246,16 +334,9 @@ namespace FinityDemo
         {
             if (disposed) return;
             disposed = true;
-            if (material != null) material.SetInt("_AdaptiveReady", 0);
-            if (readbackPending && !pendingReadback.done) pendingReadback.WaitForCompletion();
-            readbackPending = false;
-            Nodes?.Release(); Vertices?.Release(); Planes?.Release(); RoadEdges?.Release(); Frames?.Release(); Counters?.Release(); freeBlocks?.Release();
-            chartCamera?.Release(); domainLow?.Release();
-            if (compute != null)
-            {
-                if (Application.isPlaying) UnityEngine.Object.Destroy(compute);
-                else UnityEngine.Object.DestroyImmediate(compute);
-            }
+            if (material != null) material.SetInt("_AdaptiveReady",0);
+            Nodes.Release(); Vertices.Release(); Planes.Release(); RoadEdges.Release();
+            Frames.Release(); chartCamera.Release(); domainLow.Release();
         }
     }
 }
