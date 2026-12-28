@@ -12,6 +12,7 @@ namespace FinityDemo
         readonly PlanetCells cells;
         readonly PlanetSpace space;
         readonly NearField stream;
+        readonly DistrictPlan mine;
         readonly Dictionary<CellId,MeshCollider> chunks = new Dictionary<CellId,MeshCollider>();
         readonly List<Vector3> vertices = new List<Vector3>();
         readonly List<int> triangles = new List<int>();
@@ -28,6 +29,8 @@ namespace FinityDemo
         internal GroundSurface(PlanetCells cells, PlanetSpace space, double radius, double refresh)
         {
             this.cells = cells;
+            var world=SphericalRoadNetwork.Instance;
+            if(world!=null && cells==world.Cells && Application.isPlaying) mine=world.Districts.All[0];
             this.space = space;
             // One continuous sphere can share a patch across many tiny parcels.
             // The content stream still reports every individual leaf.
@@ -41,6 +44,10 @@ namespace FinityDemo
         void Load(CellId id)
         {
             var cell = cells.GetCell(id);
+            // The quarry mesh owns both the hole and an outer collar. Drop
+            // whole small patches only, leaving overlap in the flat collar.
+            if(mine!=null && (cell.Center-mine.Frame.Origin).Length<Quarry.Rim+220)
+                return;
             var frame = new PlanetFrame(cell.Center,cell.Vertices[0]-cell.Center);
             var mesh = Build(cell,frame);
             var go = new GameObject($"Ground {id}");
@@ -105,7 +112,7 @@ namespace FinityDemo
 
         void Unload(CellId id)
         {
-            var collider = chunks[id];
+            if(!chunks.TryGetValue(id,out var collider)) return;
             chunks.Remove(id);
             if (collider==null) return;
             collider.GetComponent<PlanetAnchor>().Unbind();

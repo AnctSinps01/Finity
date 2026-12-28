@@ -15,7 +15,9 @@ Shader "Finity/AnalyticPlanet"
             #include "UnityCG.cginc"
             #include "AdaptiveQuery.hlsl"
             #include "TransportGeometry.hlsl"
-            #include "GridFiltering.hlsl"
+            #include "PlanetAtlas.hlsl"
+            #include "AdministrativeAtlas.hlsl"
+            float _EarthRadiusMeters;
             #include "BridgeLighting.hlsl"
             int _AuditTransport;
 
@@ -27,18 +29,19 @@ Shader "Finity/AnalyticPlanet"
             int _TransportSiteBase0, _TransportSiteBase1, _TransportSiteBase2;
             float _PlanetTanHalfFov, _PlanetAspect;
             float _PlanetAltitudeMeters;
+            float4 _Quarry;
             float3 _PlanetCameraRight, _PlanetCameraUp, _PlanetCameraForward;
             float3 _PlanetRadial, _PlanetRadialLo, _PlanetRadialView;
             float3 _PlanetCameraRightLo, _PlanetCameraUpLo, _PlanetCameraForwardLo;
             int _TransportLayerCount, _RoadsReady;
             int _AuditCellContainment;
-            int _AuditGridFilter, _AuditFarView;
+            int _AuditFarView, _AuditNode;
+            float4 _AuditBisector;
             float2 _AuditPixelOffset;
             int _TransportTierMask;
             float _TransportRoadWidthsMeters[8];
             float _TransportRoadHeightsMeters[8];
             float _TransportRoadAlpha;
-            float _FinalTileSizeMeters, _FinalGapWidthMeters;
             float3 _PlanetLightDirection, _PlanetSunColor;
             float _PlanetAmbientLight;
 
@@ -93,7 +96,9 @@ Shader "Finity/AnalyticPlanet"
                 float3 dx=(dpdx-p*dot(p,dpdx))*inverseLength;
                 float3 dy=(dpdy-p*dot(p,dpdy))*inverseLength;
                 float2 distanceDerivative=radius*float2(dot(dx,distanceGradient),dot(dy,distanceGradient));
-                return TransportBandCoverage(distanceMeters,widthMeters,length(distanceDerivative));
+                float footprint=length(distanceDerivative);
+                if(_PlanMode>0) widthMeters=max(widthMeters,1.32*footprint);
+                return TransportBandCoverage(distanceMeters,widthMeters,footprint);
             }
 
             int WalkTransportSites(float3 basis,float3 offset,int tier,int seed)
@@ -181,32 +186,6 @@ Shader "Finity/AnalyticPlanet"
                 return true;
             }
 
-            float FinalTileCoverage(uint leafIndex,float2 local,float2 dx,float2 dy,float2 chart,out bool isFinalLeaf)
-            {
-                AdaptiveNode leaf=_AdaptiveNodes[leafIndex];
-                isFinalLeaf=leaf.links.z+1u==(uint)_AdaptiveMaxLevels;
-                if(!isFinalLeaf)return 0;
-                uint baseVertex=leafIndex*ADAPTIVE_CAPACITY;
-                float2 a=_AdaptiveVertices[baseVertex];
-                float2 b=_AdaptiveVertices[baseVertex+(leaf.state.w>1?1:0)];
-                float2 edge=b-a;
-                float2 along=normalize(edge);
-                float2 across=float2(-along.y,along.x);
-                float q2=dot(chart,chart),metricBase=1+q2;
-                float alongMetric=_EarthRadiusMeters*leaf.domain.z*sqrt(max(1e-20,metricBase-dot(chart,along)*dot(chart,along)))/metricBase;
-                float acrossMetric=_EarthRadiusMeters*leaf.domain.z*sqrt(max(1e-20,metricBase-dot(chart,across)*dot(chart,across)))/metricBase;
-                float pitch=_FinalTileSizeMeters+_FinalGapWidthMeters;
-                float alongPitch= pitch/max(alongMetric,1e-20);
-                float acrossPitch= pitch/max(acrossMetric,1e-20);
-                float tileFraction=saturate(_FinalTileSizeMeters/max(pitch,1e-8));
-                float2 uv=float2(dot(local,along)/alongPitch,dot(local,across)/acrossPitch);
-                float2 gridDx=float2(dot(dx,along)/alongPitch,dot(dx,across)/acrossPitch);
-                float2 gridDy=float2(dot(dy,along)/alongPitch,dot(dy,across)/acrossPitch);
-                if(_AuditGridFilter==1)return GridLegacy(uv,gridDx,gridDy,tileFraction);
-                if(_AuditGridFilter==2)return GridPoint(uv.x,tileFraction)*GridPoint(uv.y,tileFraction);
-                return GridAnisotropic(uv,gridDx,gridDy,tileFraction);
-            }
-
             float4 TransportSample(float3 rayLocal,float3 basis,int layer,bool groundHit,float groundDistance,out float shellDistance)
             {
                 float3 shellOffset;
@@ -232,82 +211,101 @@ Shader "Finity/AnalyticPlanet"
                 float3 groundOffset;
                 bool groundHit=RaySphere(rayLocal,basis,0,groundDistance,groundOffset);
                 float3 dpdx=ddx(groundOffset),dpdy=ddy(groundOffset);
-                float metersPerPixel=_EarthRadiusMeters*sqrt(max(1e-20,(dot(dpdx,dpdx)+dot(dpdy,dpdy))*0.5));
                 float3 color=0;
-                if(groundHit)
+                if(groundHit && (_AuditCellContainment!=0 || _AuditFarView!=0))
                 {
-                uint leafIndex;float2 leafLocal,leafDx,leafDy,leafChart;
-                uint groundCoarse=FindAdaptiveCoarse(basis,groundOffset);
-                float roads=GroundCoverage(groundCoarse,groundOffset,dpdx,dpdy,metersPerPixel,
-                    leafIndex,leafLocal,leafDx,leafDy,leafChart);
-                if(_AuditFarView==3)
-                {
-                    float lo=(leafIndex&255u)/255.0,hi=(leafIndex>>8u)/255.0;
-                    FragmentOutput diagnostic;diagnostic.color=half4(lo,hi,1,1);diagnostic.depth=0;return diagnostic;
-                }
-                if(_AuditFarView==1)
-                {
-                    float depth=(_AdaptiveNodes[leafIndex].links.z+1u)/255.0;
-                    FragmentOutput diagnostic;diagnostic.color=half4(depth,depth,depth,1);diagnostic.depth=0;return diagnostic;
-                }
-                color=1.0.xxx;
-                if(_AuditCellContainment!=0)
-                {
-                    AdaptiveNode audited=_AdaptiveNodes[leafIndex];
-                    float positive=0,negative=0;
-                    [loop] for(uint k=0;k<audited.state.w;k++)
+                    if(_AuditFarView==2)
                     {
-                        float2 a=_AdaptiveVertices[leafIndex*ADAPTIVE_CAPACITY+k];
-                        float2 b=_AdaptiveVertices[leafIndex*ADAPTIVE_CAPACITY+(k+1u)%audited.state.w];
-                        float2 e=b-a;
-                        float side=(e.x*(leafLocal.y-a.y)-e.y*(leafLocal.x-a.x))/max(length(e),1e-12);
-                        positive=max(positive,side);negative=min(negative,side);
+                        float2 q=AdaptiveLocal(_AuditNode,groundOffset);
+                        float v=dot(q,_AuditBisector.xy)+_AuditBisector.z;
+                        float t=saturate(0.5+v/max(1e-20,length(float2(ddx(v),ddy(v)))));
+                        FragmentOutput diagnostic;diagnostic.color=half4(t,t,t,1);diagnostic.depth=0;return diagnostic;
                     }
-                    if(positive>0.003&&negative< -0.003)
+                    float2 leafLocal;
+                    uint leafIndex=FindAdaptiveLeaf(FindAdaptiveCoarse(basis,groundOffset),groundOffset,leafLocal);
+                    if(_AuditFarView==3)
                     {
-                        FragmentOutput diagnostic;diagnostic.color=half4(1,0,1,1);diagnostic.depth=0;return diagnostic;
+                        float lo=(leafIndex&255u)/255.0,hi=(leafIndex>>8u)/255.0;
+                        FragmentOutput diagnostic;diagnostic.color=half4(lo,hi,1,1);diagnostic.depth=0;return diagnostic;
                     }
-                }
-                bool isFinalLeaf;
-                float tileCoverage=FinalTileCoverage(leafIndex,leafLocal,leafDx,leafDy,leafChart,isFinalLeaf);
-                if(_AuditFarView==2)
-                {
-                    float coverage=isFinalLeaf?tileCoverage:0.95*0.95;
-                    FragmentOutput diagnostic;diagnostic.color=half4(coverage,coverage,coverage,1);diagnostic.depth=0;return diagnostic;
-                }
-                if(isFinalLeaf)color=lerp(1.0.xxx,float3(0,0,1),tileCoverage);
-                color=lerp(color,float3(0.72,0.74,0.76),roads);
-                color*=SurfaceLighting(basis+_PlanetRadialLo+groundOffset);
+                    if(_AuditFarView==1)
+                    {
+                        float depth=(_AdaptiveNodes[leafIndex].links.z+1u)/255.0;
+                        FragmentOutput diagnostic;diagnostic.color=half4(depth,depth,depth,1);diagnostic.depth=0;return diagnostic;
+                    }
+                    color=1.0.xxx;
+                    if(_AuditCellContainment!=0)
+                    {
+                        AdaptiveNode audited=_AdaptiveNodes[leafIndex];
+                        float positive=0,negative=0;
+                        [loop] for(uint k=0;k<audited.state.w;k++)
+                        {
+                            float2 a=_AdaptiveVertices[leafIndex*ADAPTIVE_CAPACITY+k];
+                            float2 b=_AdaptiveVertices[leafIndex*ADAPTIVE_CAPACITY+(k+1u)%audited.state.w];
+                            float2 e=b-a;
+                            float side=(e.x*(leafLocal.y-a.y)-e.y*(leafLocal.x-a.x))/max(length(e),1e-12);
+                            positive=max(positive,side);negative=min(negative,side);
+                        }
+                        if(positive>0.003&&negative< -0.003)
+                        {
+                            FragmentOutput diagnostic;diagnostic.color=half4(1,0,1,1);diagnostic.depth=0;return diagnostic;
+                        }
+                    }
                 }
 
+                float3 normal=normalize(basis+_PlanetRadialLo+groundOffset);
+                // The excavated mesh supplies both colour and depth here.
+                if(_PlanMode==0 && _Quarry.w>0 && length(normal-_Quarry.xyz)<_Quarry.w)
+                    groundHit=false;
+                if(groundHit && _PlanMode>0)
+                {
+                    if(_PlanMode==7 || _PlanMode==98)
+                        color=AdminColor(basis,groundOffset,dpdx,dpdy,dot(-rayLocal,_PlanetRadialView));
+                    else color=AtlasColor(normal,dot(-rayLocal,_PlanetRadialView));
+                    if(_PlanRails!=0 || _PlanMode==6)
+                    {
+                        float coverage=0;
+                        [unroll] for(int i=0;i<3;i++)
+                            coverage=max(coverage,TransportTierCoverage(basis,groundOffset,dpdx,dpdy,i+1,
+                                _EarthRadiusMeters,_TransportRoadWidthsMeters[i])*(1-i*0.21));
+                        color=lerp(color,_PlanMode==6 ? _PlanColors[27].rgb : float3(1,0.93,0.68),coverage*0.86);
+                    }
+                }
+                else if(groundHit)
+                    color=RockColor(normal)*SurfaceLighting(normal);
+
                 float3 ray=mul((float3x3)UNITY_MATRIX_I_V,float3(rayLocal.xy,-rayLocal.z));
-                if(groundHit && _BridgeAir>0)
+                if(groundHit && _BridgeAir>0 && _PlanMode==0)
                 {
                     float3 p=_WorldSpaceCameraPos+ray*groundDistance;
                     float3 light=float3(0.29,0.36,0.43)+BridgeSun(p)*saturate(_BridgeLight.y)*_PlanetSunColor;
                     float3 soil=float3(0.49,0.477,0.429)*light;
                     color=lerp(color,soil,_BridgeAir);
                 }
-                float d0,d1,d2;
-                float4 road0=TransportSample(rayLocal,basis,0,groundHit,groundDistance,d0);
-                float4 road1=TransportSample(rayLocal,basis,1,groundHit,groundDistance,d1);
-                float4 road2=TransportSample(rayLocal,basis,2,groundHit,groundDistance,d2);
-                bool anyRoad=(d0>0&&road0.a>1e-5)||(d1>0&&road1.a>1e-5)||(d2>0&&road2.a>1e-5);
-                if(!groundHit&&!anyRoad&&_BridgeAir<=0)discard;
                 float surfaceDistance=groundHit?groundDistance:1e30;
-                if(d0>0&&road0.a>1e-5)surfaceDistance=min(surfaceDistance,d0);
-                if(d1>0&&road1.a>1e-5)surfaceDistance=min(surfaceDistance,d1);
-                if(d2>0&&road2.a>1e-5)surfaceDistance=min(surfaceDistance,d2);
-                [unroll] for(int rank=0;rank<3;rank++)
+                if(_PlanMode==0)
                 {
-                    if(d0>=d1&&d0>=d2){if(d0>0)color=lerp(color,road0.rgb,road0.a);d0=-2;}
-                    else if(d1>=d2){if(d1>0)color=lerp(color,road1.rgb,road1.a);d1=-2;}
-                    else{if(d2>0)color=lerp(color,road2.rgb,road2.a);d2=-2;}
+                    float d0,d1,d2;
+                    float4 road0=TransportSample(rayLocal,basis,0,groundHit,groundDistance,d0);
+                    float4 road1=TransportSample(rayLocal,basis,1,groundHit,groundDistance,d1);
+                    float4 road2=TransportSample(rayLocal,basis,2,groundHit,groundDistance,d2);
+                    bool anyRoad=(d0>0&&road0.a>1e-5)||(d1>0&&road1.a>1e-5)||(d2>0&&road2.a>1e-5);
+                    if(!groundHit&&!anyRoad&&_BridgeAir<=0)discard;
+                    if(d0>0&&road0.a>1e-5)surfaceDistance=min(surfaceDistance,d0);
+                    if(d1>0&&road1.a>1e-5)surfaceDistance=min(surfaceDistance,d1);
+                    if(d2>0&&road2.a>1e-5)surfaceDistance=min(surfaceDistance,d2);
+                    [unroll] for(int rank=0;rank<3;rank++)
+                    {
+                        if(d0>=d1&&d0>=d2){if(d0>0)color=lerp(color,road0.rgb,road0.a);d0=-2;}
+                        else if(d1>=d2){if(d1>0)color=lerp(color,road1.rgb,road1.a);d1=-2;}
+                        else{if(d2>0)color=lerp(color,road2.rgb,road2.a);d2=-2;}
+                    }
                 }
+                else if(!groundHit) discard;
                 // Local Unity geometry and analytic intersections share metre depth.
                 float4 clipPosition=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*surfaceDistance,1));
                 FragmentOutput output;
-                if(_BridgeAir>0) color=BridgeHaze(color,ray,surfaceDistance);
+                if(_BridgeAir>0 && _PlanMode==0) color=BridgeHaze(color,ray,surfaceDistance);
                 output.color=half4(color,1);
                 output.depth=clipPosition.z/clipPosition.w;
                 #if !UNITY_REVERSED_Z

@@ -4,11 +4,23 @@
 
 ## 我们停在这里
 
-2026-12-27，当前大目标是搭好漫游底座。第一座垂直交通设施 **Transfer 02** 已将地面与原有 100、200、300 米三层高架接通。用户希望先让空间和功能成立，美术细化、城市生成和远景开发留到以后。
+**当前重点**　先看[行政区划与平台造陆](ADMINISTRATION.md)。[Finity.Planning](Assets/Finity/Planning) 已有独立地表区划。按 **M → Survey → Borders** 查看四层，**Case study** 跳到两座旧城，**I Towns / II Union** 对照合并前后。首次打开调查图在后台计算一次，其他调用方也可直接等待 `world.Administration`。旧版 Survey Area 与行政归属分开保留。
 
-进入 Play 后等地块就绪，点 **Tower view** 看全景。按 Esc 后点 **Transfer 02 | Ground entrance** 到塔前。左边楼梯逐层折返，右边蓝线通向外圈坡道。每个百米平台可以换路或沿黄色箭头走上桥。检修塔会随桥网加载，飞行和普通步行也能从原路网进入。
+**城市生长**　[A 阶段的场](FIELDS.md)与[厚度到平台的推导链](GROWTH.md)已记录。第一版独立程序集 [Finity.Growth](Assets/Finity/Growth) 在局部试验区生成建筑、平台、桥、井口和地下开挖。按 **M → Growth** 看六组十公里剖面，点上图选高度，点下图移切线，**Follow support** 可追到地面。旧地图的厚度仍为地上参考高度，全球 H + D 面积均值约 1 公里是后续目标。
 
-**Crossing** 看两层桥的交错和投影，**Below** 看梁底。**Junction** 俯瞰三岔口，**Bend** 站到同一个弯道内侧。**100 m**、**200 m**、**300 m** 落到对应桥面的其他位置，鼠标转头，WASD 行走。路旁白字牌从这条弧线的起点按公里计数。各层交叉位置保持净空，尚未加入车行匝道。
+**接下来**　让功能和厚度有条件地跨区延续，接到局部生长。建设标准只作偏好，留住合并前的旧中心。平台相当于填海造陆，等有跨区楼群和可建设板面再划出独立新区，下面旧城依然可查。960 米是标准间距的对照算例。前面各步骤全部验收合格后再做坍塌。
+
+**工程基线**　世界规划已经进入可以从球面追到现场的阶段。[现场手册](ATLAS.md) 记录入口、固定地点、工程身份和限制。设计见 [WORLD.md](WORLD.md)，原定验收顺序见 [ROADMAP.md](ROADMAP.md)。用户喜欢先让世界存在，暂缓单体美术和全局远景。
+
+**打开就能看**　按 **M** 进入六层调查图。**Freight** 沿 F01 矿源、F02 精炼厂、F03 换装场追到 F04 新城，**Section** 看坑口、采光槽或自选短弧。**Survey** 选样本后进入现场，其他点可用 **Explore here**。近场保留岩石地表，旧灰色支路、蓝方格和对应缓存已删除。
+
+**打开就能走**　**F04 | Walk** 从 300 米铁路进站，上 312 米屋顶再回来。**Pit walk** 沿坡道经过零米，到负 240 米矿廊，再由另一条路回地表。**Save floor** 只保存 F04 当前年代的有效落脚面。现在 300 和 200 米层是有分合和跨线立交的轨道，100 米是原高架。三层都有实体碰撞。
+
+**此前现场**　F02 精炼厂和 F03 换装场也能从 **Freight → Visit works** 进入。F03 保留两条真实运输线，斜穿货场的支线在占地阶段排除了十个候选体块。五处固定现场能切换 II、III、V 三个年代的局部体量。F04 的 **Light well** 入口可看受控日照实验，**Sweep** 扫过 14 到 16 点。详见 [现场手册](ATLAS.md)。
+
+**继续可用的底座**　进入 Play 后等地块就绪，点 **Tower view** 看全景。按 Esc 后点 **Transfer 02 | Ground entrance** 到塔前。左边楼梯逐层折返，右边蓝线通向外圈坡道。每个百米平台可以换路或沿黄色箭头走上桥。检修塔会随桥网加载，飞行和普通步行也能从原路网进入。
+
+**Crossing** 看两层桥的交错和投影，**Below** 看梁底。**Junction** 俯瞰三岔口，**Bend** 站到同一个弯道内侧。**100 m**、**200 m**、**300 m** 落到对应桥面的其他位置，鼠标转头，WASD 行走。路旁白字牌从这条弧线的起点按公里计数。**Flyover** 看同一铁路的上下跨越。远处仍为原解析概略路带，未加入列车运行和调度。
 
 进入 Play 后等待地块就绪，点 **Ramp walk** 进入固定测试场。沿黄色箭头按 W 上坡，观察坡中黄色短线处的 Root 编号变化。到顶向右走，再沿坡返回，沿右侧白线从平台下穿过。Esc 释放鼠标，**Restart ramp** 回入口。**Free movement** 切回等高移动，**Orbit mode** 回到俯视。退出步行时卸载设施，**Walk here** 保留普通球面行走。
 
@@ -25,11 +37,27 @@
 | 跨区平台 | [RampSite.cs](Assets/Finity/RampSite.cs) 用第 1 层真实共边中点定位，一组近场地块共同引用一个锚点。首块进入加载，末块离开卸载。[WalkwayMesh.cs](Assets/Finity/WalkwayMesh.cs) 生成 36 米水平长、5 米宽、6 米高差的坡道及两层平台。[Walkway.shader](Assets/Finity/Walkway.shader) 在场地局部坐标计算自身投影，加载和太阳方向变化时更新。 |
 | 高架 | [BridgeAtlas.cs](Assets/Finity/BridgeAtlas.cs) 与解析运输层共用全球 16,110 条无向弧。三岔口按同层端点连接。[BridgeStream.cs](Assets/Finity/BridgeStream.cs) 按弧和跨度独立加载约 2.6 公里内的桥体。[BridgeMesh.cs](Assets/Finity/BridgeMesh.cs) 同时生成渲染和碰撞网格，桥柱避开低层路带。每段独立锚定。 |
 | 检修塔 | [TransferPier.cs](Assets/Finity/TransferPier.cs) 固定选用三条真实运输弧，用最高层弧线上的里程和横向偏移定位。每层从平台向对应路段作垂线，在同侧护栏开口。[TransferMesh.cs](Assets/Finity/TransferMesh.cs) 生成楼梯、外圈坡道和桁架连廊。楼梯踏面可见，碰撞按连续斜面计算。塔体由桥网独立加载，按水平距离 3.6 公里和桥网自身高度阈值卸载。尚未推广为多塔选址算法。 |
-| 道路和渲染 | 地面第 1–3 层为前缀，第 4–15 层路宽 60 至 5 米。[CellSubdivision.cs](Assets/Finity/CellSubdivision.cs) 共用细分逻辑，[AdaptiveCellCache.cs](Assets/Finity/AdaptiveCellCache.cs) 按视野更新并上传。GPU 继续绘制解析地面及远处的混凝土色路带。[ConcreteViaduct.shader](Assets/Finity/ConcreteViaduct.shader) 与解析地面共用局部日照高度图和雾色。旧红色遮罩仅在渲染诊断中开启。 |
+| 规划与产业 | [WorldPlan.cs](Assets/Finity/WorldPlan.cs) 在三层桥网连接后与地块初始化并行构建。[IndustrialBelt.cs](Assets/Finity/IndustrialBelt.cs) 从真实轨道交叉处选址。[AtlasView.cs](Assets/Finity/AtlasView.cs) 管地图、选点、图层和图钉。[CitySection.cs](Assets/Finity/CitySection.cs) 管有符号标高和剖面。 |
+| 本地工程 | [DistrictPlan.cs](Assets/Finity/DistrictPlan.cs) 查询分层占地和空隙。[DistrictStream.cs](Assets/Finity/DistrictStream.cs) 负责固定现场，[InfillStream.cs](Assets/Finity/InfillStream.cs) 按真实地块生成陌生城区。[Quarry.cs](Assets/Finity/Quarry.cs) 负责退台和真实地下坡道。 |
+| 铁路 | [RailAlignment.cs](Assets/Finity/RailAlignment.cs) 共享弯道拼接断面，标称半径 1800 和 1200 米。短边与锐角会缩小。保留原弧线身份和检修塔，另在 F04 里程处开口。 |
+| 地表和渲染 | 地面第 1–3 层为前缀，其余层保留查询和自适应调度。[CellSubdivision.cs](Assets/Finity/CellSubdivision.cs) 共用细分逻辑，[AdaptiveCellCache.cs](Assets/Finity/AdaptiveCellCache.cs) 按视野更新并上传。GPU 继续绘制解析地面及远处的混凝土色路带。[ConcreteViaduct.shader](Assets/Finity/ConcreteViaduct.shader) 与解析地面共用局部日照高度图和雾色。旧红色遮罩仅在渲染诊断中开启。 |
 
-**继续守住的约束**　地块的边界沿大圆短弧连接，子分区受父域约束，能独立重建，边界尚未扣除路宽。上下层和坡道都由实际接触决定脚底高度。高架按运输弧寻址，目前一条弧最多登记一处检修塔开口。特别锐的夹角、极短弧和全部交叉处的支撑尚未逐一验证。上层存档恢复尚未实现。
+**继续守住的约束**　地块的边界沿大圆短弧连接，子分区受父域约束，能独立重建，边界尚未扣除路宽。上下层和坡道都由实际接触决定脚底高度。高架按运输弧寻址，目前一条弧最多登记一处检修塔开口。特别锐的夹角、极短弧和全部交叉处的支撑尚未逐一验证。上层存档只覆盖 F04 的实心楼面。
 
-## 验证基线
+## 最新验证
+
+- `Build/Foundation-20261228-120320/` 十一项全部通过。行政区划专项见 `AdministrationCheck.log` 和 `AdministrationReview/`。65,536 个 L5 细胞，196,602 组共边，24,227 组带铁路联系，2,080 个旧城跨根域。四层球面面积一致，5,101 个 GPU 采样与 CPU 查询一致。该次区划构建约 2.83 秒。单跑用 `.\Tools\ValidateFoundation.ps1 -Checks AdministrationCheck`。
+- `Build/PlayStartup-20261228-120249/PlayStartup.log` 两轮实际 Play 通过。见 `AtlasReview/screen-8.png` 全球区划、`screen-9.png` 合并区 U1440、`screen-10.png` 旧城 T4217 与 T4218。保留了 Growth、调查图、原高架、车站和矿坑步行回归。
+
+- `Build/Foundation-20261228-113826/` 的 GrowthCheck、AtlasCheck 通过。六个固定样本各验两种种子，另验八种单一功能、裸岩、单独地下开发、固定总厚度、重叠净空和支撑链。默认种子六组各取 50 个高度，普通楼覆盖率相对目标的平均绝对误差分别为 0.92、1.53、1.64、1.53、1.75、1.32 个百分点。见 `GrowthReview/profiles.tsv` 和同目录切片。重跑用 `.\Tools\ValidateFoundation.ps1 -Checks GrowthCheck,AtlasCheck`。
+- `Build/PlayStartup-20261228-113904/PlayStartup.log` 两轮实际 Play 通过，含新页面切换、原步行和退出。见同目录 `AtlasReview/screen-5.png` 叠城、`screen-6.png` 矿区、`screen-7.png` 混合区。新试验区仅展示规划体量。
+
+- `Build/Foundation-20261228-033430/` 九项检查全部通过。添加 F02 和 F03 后，专项重跑 `Build/Foundation-20261228-033749/AtlasCheck.log` 通过。检查 12000 个全球点、24 处跨根边界、反向剖面、规划和楼板剖面、分层占地、支线净空与屏幕点选。地图和坐标表在同目录 `AtlasReview/`。
+- `Build/PlayStartup-20261228-033752/PlayStartup.log` 两轮 Play 通过。首轮验了五个固定现场、原塔和铁路、F03 支线碰撞净空、任意选点和回访。车站往返 15160 步、24 个地块、1 次原点切换，回程偏差约 1.5 厘米。矿坑往返 30676 步，最低负 239.990 米、4 次切换。第二轮还原了第一轮存下的车站上层。测试按帧批量移动，不能据此推断帧率。
+- 现场截图在同目录 `BridgeReview/`。按 `district-0` 到 `district-4` 依次是 F01、F04、R149、F02、F03。另有 `sun-14`、`sun-15`、`sun-16`。同一块楼面三次画面灰度约为 0.43、0.95、0.43。带界面的剖面截图见 `Build/PlayStartup-20261228-033433/AtlasReview/screen-4.png`。
+- 暂时保留区域规划厚度和实体落脚面的区别。陌生城区按需启用，固定工程按整片加载。远处轨道是解析概略路带，未模拟列车和真实工业运力。太阳为本地受控路径。旧的地块路网和末层蓝色方格已删除。
+
+## 早期验证基线
 
 检修塔验证见 `Build/PlayStartup-20261227-224057/PlayStartup.log` 的 `[Transfer]` 和同目录 `BridgeReview/tower-*.png`。首条路线以 1/20 秒步长从地面上楼，三次穿过连廊，射线确认抵达原桥网碰撞体，最后沿外坡回到地面，共约 3937.5 米。卸载并核对重建顶点后，以 1/60 秒步长反向走全程，三段坡道分别测试贴住外护栏再退回。两条路线各自全程使用同一个角色，不传送。两轮 Play 启停通过。基础检查见 `Build/Foundation-20261227-223915/`，八项通过，后续的护栏碰撞修正在上述 Play 测试验证。
 
@@ -60,4 +88,4 @@
 .\Tools\ValidatePlayStartup.ps1 -Batch
 ```
 
-前两条分别验证地块归属和密集近场，第三条含完整八项，最后一条检查实际 Play 启停、步行与重建。日志在本机 Build 目录，可能被清理。后续更新本页时，优先替换“我们停在这里”和验证基线，保留 [长期创作笔记](VISION.md) 中的创作脉络。
+前两条分别验证地块归属和密集近场，第三条含完整十一项，最后一条检查实际 Play 启停、步行与重建。日志在本机 Build 目录，可能被清理。后续更新本页时，优先替换“我们停在这里”和验证基线，保留 [长期创作笔记](VISION.md) 中的创作脉络。

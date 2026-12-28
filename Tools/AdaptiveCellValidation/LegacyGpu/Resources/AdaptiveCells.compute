@@ -6,7 +6,6 @@
 RWStructuredBuffer<AdaptiveNode> _Nodes;
 RWStructuredBuffer<float2> _Vertices;
 RWStructuredBuffer<float4> _Planes;
-RWStructuredBuffer<float4> _RoadEdges;
 StructuredBuffer<float4> _Frames;
 RWStructuredBuffer<int> _Counters;
 RWStructuredBuffer<uint> _FreeBlocks;
@@ -229,7 +228,6 @@ bool Split(uint index, inout AdaptiveNode node)
     if(!AllocateBlock(block)) { InterlockedAdd(_Counters[5],1u); return false; }
     uint baseIndex=(uint)_RootCount+block*4u;
     bool valid=true;
-    [unroll] for(uint edgeIndex=0;edgeIndex<6;edgeIndex++) _RoadEdges[index*6+edgeIndex]=0;
     [loop] for(uint child=0;child<4;child++)
     {
         float2 clipped[ADAPTIVE_CAPACITY];
@@ -241,24 +239,6 @@ bool Split(uint index, inout AdaptiveNode node)
                 if(!ClipAdaptivePolygon(clipped,count,PairPlane(lines,child,other))) valid=false;
             }
         if(!valid) break;
-        [loop] for(uint other=child+1u;other<4u;other++)
-        {
-            float3 edgePlane=PairPlane(lines,child,other);
-            float2 tangent=float2(-edgePlane.y,edgePlane.x);
-            float minProjection=1e30,maxProjection=-1e30;
-            float2 pointA=0,pointB=0;
-            [loop] for(int v=0;v<count;v++)
-            {
-                float2 p=clipped[v];
-                float side=dot(edgePlane.xy,p)+edgePlane.z;
-                if(abs(side)>2e-4)continue;
-                float projection=dot(tangent,p);
-                if(projection<minProjection){minProjection=projection;pointA=p;}
-                if(projection>maxProjection){maxProjection=projection;pointB=p;}
-            }
-            if(maxProjection-minProjection>1e-7)
-                _RoadEdges[index*6+PairIndex(child,other)]=float4(pointA,pointB);
-        }
         float2 lo=1e20,hi=-1e20;
         [loop] for(int v=0;v<count;v++) { lo=min(lo,clipped[v]); hi=max(hi,clipped[v]); }
         float2 center=(lo+hi)*0.5;

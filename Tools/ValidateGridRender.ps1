@@ -10,7 +10,6 @@ foreach ($folder in @('Assets','Packages','ProjectSettings')) {
 }
 New-Item -ItemType Directory -Path "$destination/Assets/Editor" -Force | Out-Null
 Copy-Item "$PSScriptRoot/AdaptiveCellValidation/GridRenderCheck.cs" "$destination/Assets/Editor/GridRenderCheck.cs"
-Copy-Item "$PSScriptRoot/AdaptiveCellValidation/RoadMetricAudit.compute" "$destination/Assets/Editor/RoadMetricAudit.compute"
 $log = Join-Path $destination 'Grid.log'
 $arguments = '-batchmode -force-d3d11 -projectPath "{0}" -executeMethod GridRenderCheck.Run -logFile "{1}"' -f $destination,$log
 $process = Start-Process $Unity -ArgumentList $arguments -Wait -PassThru

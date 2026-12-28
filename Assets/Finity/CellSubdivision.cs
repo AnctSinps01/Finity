@@ -100,7 +100,7 @@ namespace FinityDemo
 
         internal static bool Child(in AdaptiveCellNode parent, Vector2 low, ReadOnlySpan<Vector2> polygon,
             ReadOnlySpan<Vector4> planes, int child, Span<Vector2> output, out AdaptiveCellNode node,
-            out Vector2 childLow, Span<Vector4> roads = default)
+            out Vector2 childLow)
         {
             node = default;
             childLow = default;
@@ -130,26 +130,6 @@ namespace FinityDemo
                 if (n > 1 && (dst[0]-dst[n-1]).sqrMagnitude < 1e-18f) n--;
                 if (n < 3) return false;
                 count = n;
-            }
-
-            if (!roads.IsEmpty)
-            {
-                for (int other = child+1; other < 4; other++)
-                {
-                    int pair = Pair(child,other);
-                    var line = planes[pair];
-                    float first = float.PositiveInfinity, last = float.NegativeInfinity;
-                    Vector2 a = default, b = default;
-                    for (int i = 0; i < count; i++)
-                    {
-                        var p = output[i];
-                        if (Math.Abs(Side(line,p)) > 2e-4) continue;
-                        float t = line.x*p.y - line.y*p.x;
-                        if (t < first) { first=t; a=p; }
-                        if (t > last) { last=t; b=p; }
-                    }
-                    roads[pair] = last-first > 1e-7f ? new Vector4(a.x,a.y,b.x,b.y) : default;
-                }
             }
 
             var lo = output[0];

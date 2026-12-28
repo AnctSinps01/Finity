@@ -21,6 +21,7 @@ namespace FinityDemo
         readonly RenderTexture shadow;
         PlanetVector last, lightOrigin;
         Vector3 lastLight;
+        Mesh lastStation;
         bool live;
         Chunk pier;
         public MeshCollider PierCollider => pier?.Collider;
@@ -74,11 +75,19 @@ namespace FinityDemo
             {
                 // Include lower roads beyond the last resident span. Its supports
                 // must have the same clearance when approached from either end.
-                if(!arc.Nearby(unit,Reach+2600,out double s)) continue;
+                if(!arc.Nearby(unit,Reach+4000,out double s)) continue;
                 nearby.Add(arc);
                 double d=(arc.Normal(s)-unit).Length*arc.Radius;
                 distance=Math.Min(distance,d-arc.Width*0.5);
                 double radius=Reach+arc.Width*2;
+                // Include displaced spans only up to the tangency. Padding the
+                // whole corridor would also bring in kilometres of straight track.
+                if(arc.IsRail)
+                {
+                    double startDistance=IncludeTurn(arc,unit,true);
+                    double endDistance=IncludeTurn(arc,unit,false);
+                    distance=Math.Min(distance,Math.Min(startDistance,endDistance));
+                }
                 if(d>radius) continue;
                 s=arc.Station(unit);
                 double perpendicular=unit.Dot(arc.Right)*arc.Radius;
@@ -110,7 +119,7 @@ namespace FinityDemo
             }
             else UnloadPier();
             float air=(1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(550,1900,(float)distance)))*
-                (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(800,2600,(float)altitude)));
+                (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(1350,2600,(float)altitude)));
             planet.SetFloat("_BridgeAir",air);
             concrete.SetFloat("_BridgeAir",air);
             planet.SetFloat("_BridgeCutoff",chunks.Count==0 ? 0 : 2250);
@@ -118,6 +127,16 @@ namespace FinityDemo
             lightOrigin=default;
         }
         double lastAltitude;
+
+        double IncludeTurn(BridgeArc arc,PlanetVector unit,bool start)
+        {
+            double trim=arc.TrimAt(start);
+            double distance=(unit-(start ? arc.Start : arc.End)).Length*arc.Radius-trim-arc.Width*0.5;
+            if(distance>Reach) return distance;
+            int count=Math.Min(arc.Count,(int)Math.Ceiling(trim/arc.Span));
+            for(int i=0;i<count;i++) wanted.Add((arc,start ? i : arc.Count-1-i));
+            return distance;
+        }
 
         Chunk Load(BridgeArc arc,int span)
         {
@@ -143,12 +162,19 @@ namespace FinityDemo
 
         // Height in the current rigid tangent frame. Reproject on movement,
         // rebase or a change in solar direction, never on a mouse-look update.
-        public void UpdateSun(Vector3 direction)
+        public void UpdateSun(Vector3 direction,DistrictStream district=null)
         {
-            if(chunks.Count==0) return;
+            var station=district?.Station;
+            if(chunks.Count==0)
+            {
+                if(station!=null && lastStation!=null) district.Shadow(null,default,default);
+                lastStation=null;
+                return;
+            }
             var frame=space.Frame;
-            if(shadow.IsCreated() && lastLight.Equals(direction) &&
+            if(shadow.IsCreated() && lastStation==station && lastLight.Equals(direction) &&
                 (frame.Origin-lightOrigin).LengthSquared==0) return;
+            lastStation=station;
             lightOrigin=frame.Origin; lastLight=direction;
             var light=frame.ToLocalDirection(new PlanetVector(direction.x,direction.y,direction.z));
             var center=frame.ToLocal(last);
@@ -164,10 +190,12 @@ namespace FinityDemo
             {
                 foreach(var chunk in chunks.Values)
                     commands.DrawMesh(chunk.Model,chunk.Anchor.transform.localToWorldMatrix,concrete,0,1);
+                if(station!=null) commands.DrawMesh(station,district.Transform,concrete,0,1);
                 if(pier!=null)
                     commands.DrawMesh(pier.Model,pier.Anchor.transform.localToWorldMatrix,concrete,0,1);
             }
             Graphics.ExecuteCommandBuffer(commands);
+            if(station!=null) district.Shadow(shadow,light,center);
             concrete.SetTexture("_BridgeHeights",shadow);
             planet.SetTexture("_BridgeHeights",shadow);
         }

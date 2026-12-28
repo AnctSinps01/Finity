@@ -1,7 +1,7 @@
 param(
     [string]$Unity = 'D:\Program Files\Unity\Hub\6000.3.6f1\Editor\Unity.exe',
-    [ValidateSet('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation')]
-    [string[]]$Checks = @('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation')
+    [ValidateSet('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation','AtlasCheck','GrowthCheck','AdministrationCheck')]
+    [string[]]$Checks = @('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation','AtlasCheck','GrowthCheck','AdministrationCheck')
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -12,7 +12,6 @@ foreach ($folder in @('Assets','Packages','ProjectSettings')) {
     Copy-Item -LiteralPath (Join-Path $project $folder) -Destination $destination -Recurse
 }
 $editor = New-Item -ItemType Directory -Path "$destination/Assets/Editor" -Force
-Copy-Item -LiteralPath "$PSScriptRoot/AdaptiveCellValidation/RoadMetricAudit.compute" -Destination $editor.FullName
 foreach ($check in $Checks) {
     Copy-Item -LiteralPath "$PSScriptRoot/AdaptiveCellValidation/$check.cs" -Destination $editor.FullName
 }

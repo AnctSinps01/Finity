@@ -6,7 +6,7 @@ namespace FinityDemo
 {
     // Scratch buffers are reused by the streamer. Each span is reconstructed in
     // its own tangent frame. Only the final metre-scale offsets become floats.
-    internal sealed class BridgeMesh : ConcreteMesh
+    internal sealed partial class BridgeMesh : ConcreteMesh
     {
         BridgeArc arc;
         PlanetFrame frame;
@@ -21,6 +21,12 @@ namespace FinityDemo
             offset=Math.Floor(origin/480)*480;
             var normal=arc.Normal(origin);
             frame=new PlanetFrame(normal,arc.Right.Cross(normal));
+            if(arc.IsRail)
+            {
+                RailSpan(index,surroundings);
+                Finish(mesh,collider);
+                return frame;
+            }
 
             // Denser samples near a junction keep the parapet round on a tight turn.
             int n=index==0 || index==arc.Count-1 ? Steps*3 : Steps;

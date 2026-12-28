@@ -41,7 +41,7 @@ public static class AdaptiveValidation
         public AdaptiveCellNode[] nodes;
         public uint[] counters, free;
         public Vector2[] vertices;
-        public Vector4[] planes, edges, frames;
+        public Vector4[] planes, frames;
         public int allocated, active, leaves, expanded, deepest, overThreshold;
         public ulong hash;
     }
@@ -56,11 +56,11 @@ public static class AdaptiveValidation
         var s = new Snapshot {
             nodes = new AdaptiveCellNode[cache.Capacity], counters = Counters(cache),
             vertices = new Vector2[cache.Vertices.count], planes = new Vector4[cache.Planes.count],
-            edges = new Vector4[cache.RoadEdges.count], frames = new Vector4[cache.Frames.count], free = new uint[PlanetDetail.ChildGroupBudget],
+            frames = new Vector4[cache.Frames.count], free = new uint[PlanetDetail.ChildGroupBudget],
             hash = 1469598103934665603UL
         };
         cache.Nodes.GetData(s.nodes); cache.Vertices.GetData(s.vertices);
-        cache.Planes.GetData(s.planes); cache.RoadEdges.GetData(s.edges); cache.Frames.GetData(s.frames);
+        cache.Planes.GetData(s.planes); cache.Frames.GetData(s.frames);
         for(int i=0;i<cache.FreeBlocks.Length;i++)s.free[i]=(uint)cache.FreeBlocks[i];
         Require(s.frames.Length == cache.RootCount * 3, label + ": invalid frame buffer size");
         for (int coarse = 0; coarse < cache.RootCount; coarse++)
@@ -78,7 +78,6 @@ public static class AdaptiveValidation
             Require(s.free[i] < PlanetDetail.ChildGroupBudget && freeSet.Add(s.free[i]), label + ": bad/duplicate free block");
         }
         var owned = new HashSet<uint>();
-        int finiteRoadSegments=0;
         double worstSide = 0, maxPlaneError = 0;
         for (int id = 0; id < s.nodes.Length; id++)
         {
@@ -143,18 +142,6 @@ public static class AdaptiveValidation
             {
                 Vector3 plane=Pair(s.planes,id,a,b);
                 Require(Finite(plane.x) && Finite(plane.y) && Finite(plane.z), label + ": nonfinite active plane");
-                Vector4 edge=s.edges[id*6+PairIndex(a,b)];
-                if(edge.sqrMagnitude>1e-14f)
-                {
-                    finiteRoadSegments++;
-                    Require(Finite(edge.x)&&Finite(edge.y)&&Finite(edge.z)&&Finite(edge.w),label+": nonfinite finite-road endpoint");
-                    Require(ParentSide(s.vertices,id*PlanetDetail.PolygonCapacity,(int)n.count,edge.x,edge.y)>-0.005
-                        &&ParentSide(s.vertices,id*PlanetDetail.PolygonCapacity,(int)n.count,edge.z,edge.w)>-0.005,
-                        label+": finite road endpoint escaped its parent polygon");
-                    double sideA=plane.x*edge.x+plane.y*edge.y+plane.z;
-                    double sideB=plane.x*edge.z+plane.y*edge.w+plane.z;
-                    Require(Math.Abs(sideA)<0.002&&Math.Abs(sideB)<0.002,label+": road endpoint is off its sibling bisector");
-                }
                 double qaX = n.domain.x + n.domain.z * (double)sites[a].x, qaY = n.domain.y + n.domain.z * (double)sites[a].y;
                 double qbX = n.domain.x + n.domain.z * (double)sites[b].x, qbY = n.domain.y + n.domain.z * (double)sites[b].y;
                 double la = Math.Sqrt(1 + qaX * qaX + qaY * qaY), lb = Math.Sqrt(1 + qbX * qbX + qbY * qbY);
@@ -170,7 +157,6 @@ public static class AdaptiveValidation
                 Require(error < 0.01, label + ": GPU bisector differs from double great-circle reference at " + id + " error=" + error);
             }
         }
-        Require(finiteRoadSegments>0,label+": no finite road segments were published");
         Require(s.allocated == cache.RootCount + owned.Count * 4, label + ": allocated node accounting mismatch");
         Require(owned.Count + freeSet.Count == PlanetDetail.ChildGroupBudget, label + ": free/owned block conservation failure");
         Debug.Log($"[AdaptiveValidation] {label} allocated={s.allocated}/{cache.Capacity} groups={owned.Count} free={freeSet.Count} active={s.active} leaves={s.leaves} deepest={s.deepest} overThreshold={s.overThreshold} splits={s.counters[3]} merges={s.counters[4]} budgetReject={s.counters[5]} precisionReject={s.counters[6]} worstSide={worstSide:E3} maxDoublePlaneError={maxPlaneError:E3}");
@@ -312,17 +298,13 @@ public static class AdaptiveValidation
             Require(repeated.counters[3]==0 && stable.hash==repeated.hash,"Same viewpoint changed settled cache or split new cells");
             cache.Frozen=true;
             Timed(camera,texture,output);Color32[] cached=texture.GetPixels32();
-            int blue=0,red=0,gray=0,invalid=0;
-            for(int i=0;i<cached.Length;i++)
+            int lit=0;
+            foreach(var p in cached)
             {
-                Color32 p=cached[i];
-                if(p.b>p.r+30&&p.b>p.g+30)blue++;
-                if(p.r>230&&p.g<220&&p.b<220)red++;
-                if(Math.Abs(p.r-p.g)<12&&Math.Abs(p.g-p.b)<18&&p.r>100&&p.r<245)gray++;
-                if(p.r>200&&p.g<40&&p.b>200)invalid++;
+                Require(!(p.r>200 && p.g<40 && p.b>200),"Invalid shader pixel");
+                if(p.r>60 && p.g>60 && p.b>60) lit++;
             }
-            Debug.Log($"[AdaptiveValidation] layered colors blue={blue} red={red} gray={gray} invalidMagenta={invalid}");
-            Require(blue+red+gray>0&&invalid==0,"Layered road render is blank or contains invalid shader pixels");
+            Require(lit>cached.Length*0.9,"Missing planetary surface");
             Snapshot frozen=Inspect(cache,"frozen-after-render",threshold);Require(frozen.hash==repeated.hash,"Frozen tree mutated during layered render");
             cache.Frozen=false;cache.TargetCells=10000000;
             orbit.SetAltitudeMeters(11467800);camera.Render();camera.Render();
@@ -346,9 +328,9 @@ public static class AdaptiveValidation
             }
             Debug.Log("[AdaptiveValidation] Moving full update+Render+ReadPixels ms=["+string.Join(",",Array.ConvertAll(movingTimes,x=>x.ToString("F2")))+"] NOT_GAME_FPS");
             foreach(var message in ShaderUtil.GetShaderMessages(material.shader))if(message.severity.ToString()=="Error")throw new Exception(message.message);
-            var buffers=new[]{cache.Nodes,cache.Vertices,cache.Planes,cache.RoadEdges,cache.Frames};
+            var buffers=new[]{cache.Nodes,cache.Vertices,cache.Planes,cache.Frames};
             cache.Dispose();cache.Dispose();foreach(var buffer in buffers)Require(!buffer.IsValid(),"Disposed GPU buffer remains valid");
-            Debug.Log("[AdaptiveValidation] OK: publication, allocation conservation, local halfspaces, double great-circle reference, stable/frozen cache, layered colors, budget recovery, idempotent GPU disposal; output="+output);
+            Debug.Log("[AdaptiveValidation] OK: publication, allocation conservation, local halfspaces, double great-circle reference, stable/frozen cache, surface shading, budget recovery, idempotent GPU disposal; output="+output);
             result=0;
         }
         catch(Exception e){Debug.LogException(e);}

@@ -48,6 +48,11 @@ namespace FinityDemo
 
         AdaptiveCellCache adaptiveCache;
         public PlanetCells Cells { get; private set; }
+        public WorldPlan Plan { get; private set; }
+        // Shared on demand by the atlas and future local planning queries.
+        Lazy<System.Threading.Tasks.Task<AdministrativeSurvey>> administrative;
+        public System.Threading.Tasks.Task<AdministrativeSurvey> Administration => administrative.Value;
+        public Districts Districts { get; private set; }
         public BridgeAtlas Bridges { get; } = new BridgeAtlas();
         public static SphericalRoadNetwork Instance { get; private set; }
 
@@ -75,8 +80,7 @@ namespace FinityDemo
 #endif
             planetMaterial = proxy.sharedMaterial;
             if (PlanetDetail.TransportRoadWidthsMeters.Length != PlanetDetail.NonPartitioningTransportLayers
-                || PlanetDetail.TransportRoadHeightsMeters.Length != PlanetDetail.NonPartitioningTransportLayers
-                || PlanetDetail.GroundRoadWidthsMeters.Length != LevelCount - PlanetDetail.NonPartitioningTransportLayers)
+                || PlanetDetail.TransportRoadHeightsMeters.Length != PlanetDetail.NonPartitioningTransportLayers)
                 throw new InvalidOperationException("Road width/elevation tables must match their configured layer counts");
 
             if (PlanetDetail.NonPartitioningTransportLayers > transportLookups.Length)
@@ -101,6 +105,9 @@ namespace FinityDemo
             }
 
             Bridges.Connect();
+            // Immutable geometry is now available. Survey it concurrently
+            // with the independent ground partition and its GPU uploads.
+            var survey=System.Threading.Tasks.Task.Run(()=>new WorldPlan(PartitionSeed,Bridges));
             siteBuffer = new ComputeBuffer(transportSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
             siteBuffer.SetData(transportSites);
             rootRangesBuffer = new ComputeBuffer(transportRanges.Count, sizeof(int) * 2, ComputeBufferType.Structured);
@@ -123,12 +130,8 @@ namespace FinityDemo
             planetMaterial.SetInt("_TransportTierMask", (1<<TransportLayerCount)-1);
             planetMaterial.SetFloatArray("_TransportRoadWidthsMeters", PlanetDetail.TransportRoadWidthsMeters);
             planetMaterial.SetFloatArray("_TransportRoadHeightsMeters", PlanetDetail.TransportRoadHeightsMeters);
-            planetMaterial.SetInt("_GroundRoadCount", LevelCount - TransportLayerCount);
-            planetMaterial.SetFloatArray("_GroundRoadWidthsMeters", PlanetDetail.GroundRoadWidthsMeters);
             planetMaterial.SetFloat("_EarthRadiusMeters", (float)PlanetDetail.EarthRadiusMeters);
             planetMaterial.SetFloat("_TransportRoadAlpha", PlanetDetail.TransportRoadAlpha);
-            planetMaterial.SetFloat("_FinalTileSizeMeters", PlanetDetail.FinalTileSizeMeters);
-            planetMaterial.SetFloat("_FinalGapWidthMeters", PlanetDetail.FinalGapWidthMeters);
 
             // The building/cell partition has its own seed and precomputed prefix.
             // It is independent of all elevated road surfaces.
@@ -165,6 +168,19 @@ namespace FinityDemo
             planetMaterial.SetTexture("_PartitionLookup", partitionLookup);
 
             Cells = new PlanetCells(hierarchicalSites, boundaries, coarseCellRanges, coarseCellVertices, PartitionSeed);
+            if(Application.isPlaying)
+            {
+                Status="Surveying resources and rail catchments";
+                while(!survey.IsCompleted) yield return null;
+            }
+            Plan=survey.GetAwaiter().GetResult();
+            var cells=Cells;
+            var plan=Plan;
+            var bridges=Bridges;
+            administrative=new Lazy<System.Threading.Tasks.Task<AdministrativeSurvey>>(
+                ()=>System.Threading.Tasks.Task.Run(()=>new AdministrativeSurvey(cells,plan,bridges)));
+            Districts=new Districts(Plan,Cells);
+            Plan.Belt.Trunk.CityGate=Plan.Belt.Sites[3].Station;
             adaptiveCache = new AdaptiveCellCache(planetMaterial, Cells);
             Instance = this;
             Camera.onPreCull += PrepareAdaptiveCamera;

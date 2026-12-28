@@ -21,9 +21,6 @@ namespace FinityDemo
         public const float TransportRoadAlpha = 0.45f;
         public static readonly float[] TransportRoadWidthsMeters = { 300f, 200f, 100f };
         public static readonly float[] TransportRoadHeightsMeters = { 300f, 200f, 100f };
-        public static readonly float[] GroundRoadWidthsMeters = { 60f, 55f, 50f, 45f, 40f, 35f, 30f, 25f, 20f, 15f, 10f, 5f };
-        public const float FinalTileSizeMeters = 9.5f;
-        public const float FinalGapWidthMeters = 0.5f;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -40,7 +37,6 @@ namespace FinityDemo
         public ComputeBuffer Nodes { get; private set; }
         public ComputeBuffer Vertices { get; private set; }
         public ComputeBuffer Planes { get; private set; }
-        public ComputeBuffer RoadEdges { get; private set; }
         public ComputeBuffer Frames { get; private set; }
         public ReadOnlySpan<uint> Counters => stats;
         public ReadOnlySpan<float> ProjectedAreas => projectedAreas;
@@ -59,7 +55,7 @@ namespace FinityDemo
         readonly CellProjection projection = new CellProjection();
         readonly AdaptiveCellNode[] nodes;
         readonly Vector2[] vertices, lows;
-        readonly Vector4[] planes, edges;
+        readonly Vector4[] planes;
         readonly int[] free = new int[PlanetDetail.ChildGroupBudget];
         readonly uint[] stats = new uint[8];
         readonly bool[] dirtyGroups = new bool[PlanetDetail.ChildGroupBudget];
@@ -91,7 +87,6 @@ namespace FinityDemo
             projectedAreas = new float[Capacity];
             vertices = new Vector2[Capacity*Stride];
             planes = new Vector4[Capacity*6];
-            edges = new Vector4[Capacity*6];
             lows = new Vector2[Capacity];
             dirtyPlanes = new bool[Capacity];
             dirtyPages = new bool[(Capacity+PageSize-1)/PageSize];
@@ -103,7 +98,6 @@ namespace FinityDemo
             Vertices = new ComputeBuffer(vertices.Length,8);
             Vertices.SetData(cells.Vertices);
             Planes = new ComputeBuffer(planes.Length,16);
-            RoadEdges = new ComputeBuffer(edges.Length,16);
             Frames = new ComputeBuffer(chartFrames.Length,16);
             Frames.SetData(chartFrames);
             chartCameraData = new Vector4[RootCount*2];
@@ -115,7 +109,6 @@ namespace FinityDemo
             stats[0] = (uint)free.Length;
             for (int i=0;i<free.Length;i++) free[i] = free.Length-1-i;
             material.SetBuffer("_AdaptiveNodes", Nodes); material.SetBuffer("_AdaptivePlanes", Planes);
-            material.SetBuffer("_AdaptiveRoadEdges", RoadEdges);
             material.SetBuffer("_AdaptiveVertices", Vertices); material.SetBuffer("_CoarseFrames", Frames);
             material.SetInt("_AdaptiveRootCount", RootCount);
             material.SetInt("_AdaptiveMaxLevels", PlanetDetail.MaxLevels);
@@ -274,7 +267,6 @@ namespace FinityDemo
             ref var parent = ref nodes[index];
             var polygon = vertices.AsSpan(index*Stride,(int)parent.count);
             var lines = planes.AsSpan(index*6,6);
-            var roads = edges.AsSpan(index*6,6);
             if (!CellSubdivision.Planes(parent,polygon,cells.Seed,lines)) { stats[6]++; return false; }
             int block = free[stats[0]-1];
             int first = RootCount+block*4;
@@ -282,7 +274,7 @@ namespace FinityDemo
             {
                 int id = first+c;
                 if (!CellSubdivision.Child(parent,lows[index],polygon,lines,c,vertices.AsSpan(id*Stride,Stride),
-                    out nodes[id],out lows[id],roads))
+                    out nodes[id],out lows[id]))
                 {
                     Array.Clear(nodes,first,4);
                     stats[6]++;
@@ -324,8 +316,7 @@ namespace FinityDemo
                 else
                 {
                     Planes.SetData(planes,start*6,start*6,count*6);
-                    RoadEdges.SetData(edges,start*6,start*6,count*6);
-                    GeometryUploadBytes += count*6*32;
+                    GeometryUploadBytes += count*6*16;
                 }
             }
         }
@@ -335,7 +326,7 @@ namespace FinityDemo
             if (disposed) return;
             disposed = true;
             if (material != null) material.SetInt("_AdaptiveReady",0);
-            Nodes.Release(); Vertices.Release(); Planes.Release(); RoadEdges.Release();
+            Nodes.Release(); Vertices.Release(); Planes.Release();
             Frames.Release(); chartCamera.Release(); domainLow.Release();
         }
     }

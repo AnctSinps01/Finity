@@ -56,18 +56,17 @@ public static class LocalPrecisionCheck
         if(file!=null)File.WriteAllBytes(file,tex.EncodeToPNG());
         var pixels=tex.GetPixels32();
         double sum=0;
-        // Integrate the transition from grey road to white ground. A flat image
+        // Integrate the transition from black to white across the child bisector. A flat image
         // or the wrong edge orientation must fail rather than yield a centroid.
         for(int y=rt.height/2-4;y<=rt.height/2+4;y++)
         {
             int row=y*rt.width+rt.width/2;
             int grey=pixels[row-48].r,white=pixels[row+47].r;
-            Require(white-grey>50,$"Missing 5 m road edge: left={grey}, right={white}");
+            Require(Math.Abs(white-grey)>200,$"Missing cell boundary: left={grey}, right={white}");
             for(int x=-48;x<48;x++)
             {
                 double coverage=(white-pixels[row+x].r)/(double)(white-grey);
-                // Invert RoadCoverage's smoothstep before measuring geometric displacement.
-                sum+=0.5-Math.Sin(Math.Asin(Math.Max(-1,Math.Min(1,1-2*coverage)))/3);
+                sum+=coverage;
             }
         }
         UnityEngine.Object.DestroyImmediate(tex);
@@ -100,7 +99,7 @@ public static class LocalPrecisionCheck
             Require(selected>=0,"no active expanded node");
             // Find a real internal boundary on a child polygon, not an arbitrary infinite bisector.
             var parent=nodes[selected];int childBase=cache.RootCount+((int)parent.children-1)*4;
-            V midpoint=default,tangent=default;bool found=false;
+            Vector4 bisector=default;V midpoint=default,tangent=default;bool found=false;
             for(int c=0;c<4&&!found;c++)
             {
                 int id=childBase+c;var child=nodes[id];
@@ -116,21 +115,16 @@ public static class LocalPrecisionCheck
                         var p=planes[selected*6+line];
                         if(Math.Abs(p.x*lx+p.y*ly+p.z)>1e-5)continue;
                         V da=Direction(frames,(int)parent.coarse,ax,ay),db=Direction(frames,(int)parent.coarse,bx,by);
-                        midpoint=Direction(frames,(int)parent.coarse,px,py);tangent=(db-da).Unit;found=true;
+                        midpoint=Direction(frames,(int)parent.coarse,px,py);tangent=(db-da).Unit;bisector=p;found=true;
                     }
                 }
             }
-            Require(found,"internal road not found");
-            // At 1.15 m altitude the 5 m road fills the whole screen at its centre.
-            // Aim at the physical edge instead, holding lighting and tile colour constant.
+            Require(found,"internal boundary not found");
             var material=GameObject.Find("Planet Ray Proxy").GetComponent<Renderer>().sharedMaterial;
-            material.SetFloat("_PlanetAmbientLight",1);
-            material.SetColor("_PlanetSunColor",Color.black);
-            material.SetFloat("_FinalTileSizeMeters",0);
-            material.SetInt("_TransportTierMask",0);
-            double halfWidth=PlanetDetail.GroundRoadWidthsMeters[parent.level-2]*0.5;
-            V edge=(midpoint+V.Cross(tangent,-midpoint).Unit*(halfWidth/PlanetDetail.EarthRadiusMeters)).Unit;
-            Aim(controller,edge,tangent);cache.Frozen=true;
+            material.SetInt("_AuditFarView",2);
+            material.SetInt("_AuditNode",selected);
+            material.SetVector("_AuditBisector",bisector);
+            Aim(controller,midpoint,tangent);cache.Frozen=true;
             double first=EdgePosition(camera,rt,"Review/precision-start.png");
             double expected=10.0*(0.22*Math.PI/180/18)*1080/(2*Math.Tan(Math.PI/6))*0.125;
             double previous=first,maxError=0,minStep=double.MaxValue,maxStep=0;
@@ -144,7 +138,7 @@ public static class LocalPrecisionCheck
             }
             Debug.Log($"[LocalPrecision] fixed height=1.14678m depth={parent.level+2} maxCumulativeError={maxError:F6}px minStep={minStep:F6}px maxStep={maxStep:F6}px");
             Require(maxError<0.05 && minStep>0.02 && maxStep<0.3 && previous>first,
-                "subpixel road motion stalled, reversed, or jumped");
+                "subpixel boundary motion stalled, reversed, or jumped");
             cache.Frozen=false;for(int i=0;i<5;i++)camera.Render();
             double liveFirst=EdgePosition(camera,rt),livePrevious=liveFirst,liveError=0;
             for(int i=1;i<=12;i++)

@@ -1,20 +1,24 @@
 # Finity
 
-Finity 是一个地球尺度的城市漫游原型。现在可以从轨道一路降到地面，沿检修塔登上 300 米高架，再绕着塔外的坡道走回来。三层高架已覆盖全球，连接地面和三层桥面的检修塔目前只有一座。全球城区和建筑分布仍在规划中。
+Finity 是一个地球尺度的城市漫游原型。可以从全球资源图追到一条 840 公里的产业带，从真实铁路走上新城的二代屋顶，也可以沿运料坡道进入第一座矿坑。当前有五处固定现场，全球以规划数据和三层运输网络为主。
 
 ## 快速体验
 
 1. 用 Unity Hub 添加仓库根目录，以 Unity **6000.3.6f1** 打开项目。打开空场景，点击 **Play**，预览会自动创建。
-2. 等左上角的入口按钮可用后，点 **Tower view** 看三层高架与检修塔的位置关系。
-3. 按 **Esc** 释放鼠标，点 **Transfer 02 | Ground entrance** 到塔前。用鼠标转头、**WASD** 行走。左侧楼梯可通往三层桥面，右侧蓝线引向盘旋坡道。
+2. 等地块就绪，按 **M**，用 **Survey** 切换六张地图。拖动绕球、滚轮缩放、单击选点。**Freight** 查看货运链，选站后按 **Visit works** 查看现场，**Section** 看两条剖面或自己选点。**M** 或 **Esc** 退出地图。
+3. **Open cut**、**Terraces**、**Old city** 查看三个现场。**F04 | Walk** 走车站环线，**Pit walk** 下坑。屏幕下方给出下一段的方向和距离。操作和实现细节见 [现场手册](ATLAS.md)。
+4. 点 **Tower view** 看三层高架与检修塔的位置关系。
+5. 按 **Esc** 释放鼠标，点 **Transfer 02 | Ground entrance** 到塔前。用鼠标转头、**WASD** 行走。左侧楼梯可通往三层桥面，右侧蓝线引向盘旋坡道。
 
 接手开发时，先读 [长期创作笔记](VISION.md)，再读 [短期交接](HANDOFF.md)。请勿读取已过期的 `GOALS.md` 和 `STATE.md`。
+
+全球规划见 [城市向上生长，星球向下开挖](WORLD.md)，包括六张地图、七档建筑尺度、五个建设时代和十种地区原型。[先存在，再完善](ROADMAP.md) 记录了从球面草图到可步行城市的实施顺序和每一步的验收方式。
 
 ## 球面分层道路与漫游底座
 
 Unity 6000.3.6f1，内置渲染管线，Shader Model 4.5，Windows 使用 D3D11。运行时自动创建预览，左键绕球拖动，滚轮指数缩放。星球半径 6,371,000 米。相机高度、道路尺寸和 Unity 局部场景统一使用米。地块细分在 CPU 上完成。部分离线验证仍使用 Compute Shader。
 
-轨道视角保留黑色背景。解析球面按 Preview Sun 的方向、颜色和强度计算 Lambert 明暗，环境亮度 0.08。靠近高架时，局部桥体和地面共用日照投影，蓝灰色远雾和暖色天光随距离逐渐出现。离开桥区后恢复地块调试配色。
+轨道视角保留黑色背景。解析球面按 Preview Sun 的方向、颜色和强度计算 Lambert 明暗，环境亮度 0.08。靠近高架时，局部桥体和地面共用日照投影，蓝灰色远雾和暖色天光随距离逐渐出现。桥区以外是裸岩底色，地块边界仅供查询和诊断。
 
 ## 相机模式
 
@@ -36,9 +40,9 @@ Unity 6000.3.6f1，内置渲染管线，Shader Model 4.5，Windows 使用 D3D11�
 
 进入 Play 等待地块就绪。按 Esc 释放鼠标可以切换入口。
 
-- **Crossing** 飞到 100 米和 200 米两条实际线路的交叉处。**Junction** 从上方看 300 米层的三岔口。两处都能用 WASD 和滚轮继续飞行。**Bend** 步行进入同一处弯道。
-- **100 m**、**200 m**、**300 m** 直接落在对应层的桥面。前两处向前约 390 米会经过上方的桥。最高层入口靠近公里牌，数字从本条弧的起点开始算。**Below** 从地面仰看 100 米层。**Walk here** 仍落到基础球面。
-- [BridgeAtlas](Assets/Finity/BridgeAtlas.cs) 直接复用三套球面 Voronoi 边的双精度端点。每条无向弧按不超过 288 米的跨度编号。[BridgeMesh](Assets/Finity/BridgeMesh.cs) 按弧长和横向距离在球面取点，三岔口沿夹角平分线拼合，内侧护栏在转角处沿二次曲线过渡。
+- **Crossing** 飞到 100 米和 200 米两条实际线路的交叉处。**Junction** 从上方看 300 米层的三岔口。两处都能用 WASD 和滚轮继续飞行。**Bend** 步行进入同一处弯道，**Flyover** 看两支轨道的上下跨越。
+- **100 m**、**200 m**、**300 m** 直接落在对应层的桥面。前两处向前约 390 米会经过上方的桥。最高层入口靠近公里牌，数字从本条弧的起点开始算。**Below** 从地面仰看 100 米层。**Walk here** 在样本区尝试落到眼睛正下方的实体表面，其他地方落到基础球面。
+- [BridgeAtlas](Assets/Finity/BridgeAtlas.cs) 直接复用三套球面 Voronoi 边的双精度端点。每条无向弧按不超过 288 米的跨度编号。[BridgeMesh](Assets/Finity/BridgeMesh.cs) 按弧长和横向距离在球面取点，100 米层保留原路面。300 米和 200 米层用 [RailAlignment](Assets/Finity/RailAlignment.cs) 分流，标称转弯半径 1800 和 1200 米，短边或锐角下缩小。两幅轨道绕开三岔中心，部分线路以 38 米高差跨越。[RailMesh](Assets/Finity/RailMesh.cs) 同时生成桥体与步行碰撞。远处保留原大圆弧概略轮廓。
 - [BridgeStream](Assets/Finity/BridgeStream.cs) 独立于地块流和相机朝向，按玩家位置加载约 2.6 公里内的桥跨和碰撞体，外加桥宽余量。近处用实体几何，水平距离超过 2250 米后保留解析路带。太阳沿局部切面投影到一张 2048² 的 RHalf 高度图，覆盖中心约 1.85 公里见方。远处不生成实体桥墩。
 
 ### 走一遍双层平台
@@ -69,12 +73,9 @@ Unity 6000.3.6f1，内置渲染管线，Shader Model 4.5，Windows 使用 D3D11�
 
 - `PlanetDetail.NonPartitioningTransportLayers` 是高架运输路层数；宽度/高度数组与它一一对应。当前三层分别为宽300/200/100m，高300/200/100m。
 - 三个运输层各自生成独立的全球球面Voronoi站点、邻接与根查找纹理，分别为256、1024、4096个站点。它们彼此不共享父子划分，也不参与地面建筑细胞生成。
-- 地面分区由独立随机种子生成。前三层地面前缀用于缓存入口。这些构造域的外边界和下一次四分的内部边共同组成第4层地面分区道路，统一使用60m宽度。CPU 按需细分至第15层，节点池有界，地块几何只依赖种子和父路径。
-- 总层数上限15。地面第4至15层路宽为60、55、50、45、40、35、30、25、20、15、10、5米。第15层5米道路覆盖在9.5m蓝色方块与0.5m纯白间隙之上。
-- 地面粗细胞纹理只作搜索种子；shader先沿独立地面根邻接爬山，再精确比较两层子站点，得到4096个缓存入口之一。不能直接把512×256纹理的粗标签当成最终归属，否则边界附近会进入错误树、产生尖楔空区和长线。
-- 蓝白方格先铺底，第 4–15 层灰路随后覆盖，解析高架按实际交点从远到近合成。
-- GPU每个父节点缓存实际兄弟边段的两个局部端点，父域内所有像素评估相同的六条候选边，子细胞选择只控制继续查询哪棵子树。地面路段采用球面局部米制度量和平端口；取消到端点的圆形距离扩张，因此没有自动转弯/垂直接驳。子路终点由更高优先级父道路遮住。运输层仍用凸包对偶端点限定有限大圆弧。节点几何按父路径独立生成，不依赖邻块缓存。
-- 解析高架在半径 6371 公里加对应高度的球面上绘制不透明混凝土色路带。原半透明红色仅供 `_AuditTransport` 回归遮罩使用。地面路在基础球面上按固定宽度绘制浅灰色。末层方格按叶细胞第一条边定向，受终端细胞边界裁剪。不同终端块独立定向、定相，网格不保证跨块对齐。
+- 地面分区用独立种子生成。前三层作为缓存前缀。CPU 按需细分至第 15 层，节点池有界，几何只依赖种子和父路径。地块不再自动产生灰色小路和蓝白方格。
+- GPU 查询保留根站点、邻接和子域查找，用于归属、细分与精度诊断。解析高架按实际交点远近合成。红色仅供 `_AuditTransport` 回归测试。
+- [WorldPlan](Assets/Finity/WorldPlan.cs) 使用地块种子在单位球上建全球规划。普通地块地址、工程身份、工程内的具体落脚面分别存储。查询与复查方法见 [ATLAS.md](ATLAS.md)。
 
 ## 确定性地块查询
 
@@ -141,15 +142,12 @@ cells.GetNeighbors(cells.GetCellId(feet), neighbors);
 | TransportRoadWidthsMeters | [300, 200, 100] | 高架路宽，米 |
 | TransportRoadHeightsMeters | [300, 200, 100] | 球面抬高量，米 |
 | TransportRoadAlpha | 0.45 | 红色诊断遮罩覆盖比例 |
-| GroundRoadWidthsMeters | [60…5] | 第4至15层道路宽度，每层减5m |
-| FinalTileSizeMeters | 9.5 | 末层蓝色方块边长 |
-| FinalGapWidthMeters | 0.5 | 末层白色间隙 |
 | MaxLevels | 15 | 地面细胞总层数上限，包含前三层缓存前缀 |
 | TargetVisibleCells | 1500 | 面积阈值推导参数，不保证精确数量 |
 | ProjectedAspectLimit | 16 | 最长投影跨度平方除以此值，作为调度有效面积下限 |
 | ChildGroupBudget | 4096 | 可见树四子节点缓存块上限 |
 
-前缀数组长度与`NonPartitioningTransportLayers`检查一致；地面路宽数组长度必须是`MaxLevels - NonPartitioningTransportLayers`，第15层同时包含道路和方格。
+运输层宽度与高度数组长度必须和层数一致。
 
 ## 局部场景与精度
 
@@ -178,19 +176,13 @@ static void PlaceChunk(GameObject chunk)
 - 解析球面与普通不透明 Mesh 共用相机和米制深度。解析高架以最近命中表面写深度。
 - `OrbitPreviewController.SetAltitudeMeters` 接受米制高度。GPU 使用全局视线和径向，独立于 Unity 场景原点。仅当地面投影改变时，CPU 才重新投影并上传 4096 个粗域的高低位坐标。
 
-## 平视远景过滤与细分
+## 平视调度与细分
 
-程序化蓝白格保留完整二维像素导数，按屏幕像素较长方向分成最多16个相关子区间，对每区间用周期方波积分计算覆盖。取样位置固定，不引入随时间变化的随机抖动。它替换了原来的单轴边缘淡化和0.5至1.5周期后强制淡到平均色的启发式规则；不影响方块尺寸、间隙或控制点布局。极端每像素跨20周期的相关格网仍受16区间上限限制，不能声称无限各向异性精度。
-
-自适应调度使用`max(投影面积, 最长像素跨度² / ProjectedAspectLimit)`作为有效面积，再应用原分裂/合并阈值。`PlanetDetail.ProjectedAspectLimit=16`，缓存实例设为0可作旧面积判据对照。计数预算和15层上限不变；已达到深度上限的长条区域仍可能横跨很多像素。
-
-运行`.\Tools\ValidateFarView.ps1`创建独立项目，先对9组像素足迹作128×128参考采样，再在固定100m平视场景对比32×32真实射线参考。统计叶深度、细长欠细分、静止覆盖误差、横向梯度误差和0.055°转头后的参考相对帧间误差。图像诊断跳过光照/道路混色以隔离格网，最终还会保存正常配色画面。
-
-`Build/FarViewCheck-20261210-002705/FarViewValidation.log`：静止覆盖误差0.06694→0.00480；横向梯度误差0.07377→0.00693，保留参考横向变化量约96%；参考相对运动误差0.02888→0.00503。未到最大深度、横跨48像素且低于面积阈值的叶区20→0；缓存组84→509，无预算拒绝。同树1080p渲染加回读两次运行约17.5至18.2ms，差异不能当作实际游戏FPS或纯GPU性能结论。测试覆盖指定高度、方向和两帧微转头，不是全星球全轨迹无闪烁证明。
+自适应调度使用 `max(投影面积, 最长像素跨度² / ProjectedAspectLimit)` 作为有效面积，再应用原分裂和合并阈值。默认限制 16，设为 0 可以与面积判据对照。`Tools/ValidateFarView.ps1` 对照平视时的细分。旧蓝白地面格的过滤代码和专项审计已经删除。
 
 ## 验证
 
-运行 `.\Tools\ValidateFoundation.ps1` 在 `Build` 下创建隔离项目，验证近场密度、全球地块查询、CPU 与画面归属、移动、静态锚点、遮挡、网格、光照、缓存、路缘精度与远景。用 `-Checks PlanetCellsCheck` 单独验证地块、500 米范围、跨区邻接和近场增量通知。
+运行 `.\Tools\ValidateFoundation.ps1` 在 `Build` 下创建隔离项目，验证近场密度、全球地块查询、CPU 与画面归属、移动、静态锚点、遮挡、渲染、光照、缓存、边界精度、远景和全球规划。用 `-Checks PlanetCellsCheck` 单独验证地块、500 米范围、跨区邻接和近场增量通知。
 
 `.\Tools\ValidateFoundation.ps1 -Checks NearFieldCheck` 按地址抽样 512 个末级地块中心，刻意增加小地块的采样机会。分别从固定位置、附近约千块的位置和样本最密处起步，各走 1152 米再返回。检查实际接地、每次刷新后的覆盖、残留和重叠，另将密集区进出通知与展开列表对照。日志搜索 `[Density]`。耗时为编辑模式单线程墙钟时间，`peakMonoDelta` 是刷新时采样的 Mono 已用内存相对起点的最大增量，受验证代码和 GC 影响。`meshBytes` 只统计落地时的 Mesh 对象，均不代表整个进程的峰值。
 
@@ -202,7 +194,13 @@ static void PlaceChunk(GameObject chunk)
 
 [TransferWalkCheck](Tools/AdaptiveCellValidation/TransferWalkCheck.cs) 以角色移动输入完成两条相反方向的路线。第一条沿楼梯上行，每层走过连廊，在桥面上用射线核对脚下的原桥碰撞体，最终沿坡道下行。卸载再生成后比较碰撞网格顶点，第二条沿坡道上行、楼梯下行。日志搜索 `[Transfer]`，截图在 `BridgeReview/tower-*.png`。
 
-网格测试在远处对比同机位开关单层道路后的颜色差，再在近处检查已知弧段中点。局部精度测试对准 5 米宽道路的边缘，反解抗锯齿覆盖量以测量位移。运行时仅保留根站点查找纹理和邻接搜索，穷举最近、次近站点的检查在验证项目中执行。
+网格测试在远处对比同机位开关单层道路后的颜色差，再在近处检查已知弧段中点。局部精度测试直接使用真实分区的平分面诊断，测量边界位移。运行时仅保留根站点查找纹理和邻接搜索，穷举最近、次近站点的检查在验证项目中执行。
+
+[AdministrationCheck](Tools/AdaptiveCellValidation/AdministrationCheck.cs) 检查[全球行政区划](ADMINISTRATION.md)。运行 `.\Tools\ValidateFoundation.ps1 -Checks AdministrationCheck`。隔离副本的 `AdministrationReview/` 下有各层地图和同一位置合并前后的对照。Play 入口为 **M → Survey → Borders**。
+
+[GrowthCheck](Tools/AdaptiveCellValidation/GrowthCheck.cs) 验证[独立城市生长模块](GROWTH.md)。运行 `.\Tools\ValidateFoundation.ps1 -Checks GrowthCheck`，在相应隔离项目的 `GrowthReview/` 查看六组剖面、水平切片和每五米统计表。在 Play 中按 **M → Growth** 交互查看。
+
+[AtlasCheck](Tools/AdaptiveCellValidation/AtlasCheck.cs) 在第一组测试里检查全球规划、轨道关联、地面与剖面、工程冲突和 GPU 点选。Play 另由 [DistrictWalkCheck](Tools/AdaptiveCellValidation/DistrictWalkCheck.cs) 验证 F04 环线、采坑往返及存档落脚面。两轮 Play 比较地图坐标和地块身份。
 
 ```powershell
 .\Tools\ValidateAdaptiveCells.ps1

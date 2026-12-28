@@ -12,7 +12,7 @@ public static class PlayModeStartupCheck
     static int readyFrame = -1, lastFrame = -1;
     static string lastStatus;
     static WalkingCheck walk;
-    static System.Collections.IEnumerator vertical;
+    static System.Collections.IEnumerator vertical,survey;
     static readonly BindingFlags Flags = BindingFlags.NonPublic | BindingFlags.Instance;
     static PlayModeStartupCheck()
     {
@@ -65,7 +65,7 @@ public static class PlayModeStartupCheck
         {
             readyFrame=-1; lastFrame=-1; lastStatus=null;
             walk=null;
-            vertical=null;
+            vertical=survey=null;
             Application.runInBackground=true;
             EditorApplication.isPaused=false;
         }
@@ -84,6 +84,53 @@ public static class PlayModeStartupCheck
         SessionState.SetBool(Prefix+"active",false);
         EditorApplication.Exit(success ? 0 : 1);
     }
+    static System.Collections.IEnumerator AtlasFrames(FinityDemo.OrbitPreviewController view)
+    {
+        int round=SessionState.GetInt(Prefix+"round",0);
+        if(round==0)
+        {
+            BridgeWalkCheck.Run(view);
+            TransferWalkCheck.Run(view);
+            DistrictWalkCheck.Run(view);
+        }
+        if(round==1 && !view.ReturnToFooting(SessionState.GetString(Prefix+"footing","")))
+            throw new Exception("Could not reopen the station roof across Play sessions");
+        view.SetAtlas(FinityDemo.AtlasLayer.Resources);
+        var atlas=view.Atlas;
+        atlas.Visit(0);
+        var pin=atlas.Selection;
+        var sig=FormattableString.Invariant($"{atlas.Address}/{pin.X:R}/{pin.Y:R}/{pin.Z:R}/{atlas.Reading.ThicknessKm:R}/{atlas.Plan.Belt.Line}");
+        if(round==0) SessionState.SetString(Prefix+"atlas",sig);
+        else if(SessionState.GetString(Prefix+"atlas","")!=sig) throw new Exception("Atlas changed after Play reload");
+        Directory.CreateDirectory("AtlasReview");
+        for(int step=0;step<11;step++)
+        {
+            if(step==0) view.SetAltitudeMeters(11100000);
+            if(step==1) atlas.Overview();
+            if(step==2 || step==3) atlas.Example(step-2);
+            if(step==4) atlas.StationCut();
+            if(step==5) atlas.OpenGrowth(3);
+            if(step==6) atlas.OpenGrowth(5);
+            if(step==7) atlas.OpenGrowth(2);
+            if(step==8)
+            {
+                while(!atlas.Administration.IsCompleted) yield return null;
+                atlas.OpenBorders(Finity.Planning.Division.Region);
+                view.SetAltitudeMeters(11000000);
+            }
+            if(step==9 && !atlas.FindMerger()) throw new Exception("Administrative example missing");
+            if(step==10) atlas.OpenBorders(Finity.Planning.Division.Town);
+            for(int i=0;i<3;i++) yield return null;
+            if(!Application.isBatchMode && round==0)
+                ScreenCapture.CaptureScreenshot($"AtlasReview/screen-{step}.png");
+            for(int i=0;i<3;i++) yield return null;
+        }
+        if(view.Walker!=null || view.Viaducts.Count!=0) throw new Exception("Physical scene retained in atlas");
+        view.SetAtlas(FinityDemo.AtlasLayer.Off);
+        if(view.Mapping || atlas.Growth!=null) throw new Exception("Failed to leave atlas");
+        Emit($"Atlas survey, belt and two cuts OK {sig}");
+    }
+
     static void Tick()
     {
         if(!SessionState.GetBool(Prefix+"active",false))return;
@@ -97,7 +144,11 @@ public static class PlayModeStartupCheck
         string status=(string)networkType.GetProperty("Status",BindingFlags.Public|BindingFlags.Static).GetValue(null);
         if(status!=lastStatus) { Emit("frame="+lastFrame+" status="+status);lastStatus=status; }
         if(readyFrame<0 && FinityDemo.SphericalRoadNetwork.Instance!=null)readyFrame=lastFrame;
-        if(readyFrame<0)return;
+        if(readyFrame<0)
+        {
+            if(SessionState.GetBool(Prefix+"failed",false)) Finish(false);
+            return;
+        }
         var cameraObject=GameObject.Find("Orbit Camera");
         var controllerType=assembly.GetType("FinityDemo.OrbitPreviewController");
         var controller=cameraObject.GetComponent(controllerType);
@@ -132,12 +183,12 @@ public static class PlayModeStartupCheck
                     vertical=new VerticalWalkCheck(view,round).Run();
                 }
                 if(vertical.MoveNext())return;
-                Emit("Climbed and descended across a root boundary, verified lower passage and reload");
-                if(SessionState.GetInt(Prefix+"round",0)==0)
+                if(survey==null)
                 {
-                    BridgeWalkCheck.Run((FinityDemo.OrbitPreviewController)controller);
-                    TransferWalkCheck.Run((FinityDemo.OrbitPreviewController)controller);
+                    Emit("Climbed and descended across a root boundary, verified lower passage and reload");
+                    survey=AtlasFrames((FinityDemo.OrbitPreviewController)controller);
                 }
+                if(survey.MoveNext())return;
             }
             catch(Exception error)
             {

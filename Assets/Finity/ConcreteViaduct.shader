@@ -64,17 +64,29 @@ Shader "Finity/ConcreteViaduct"
                 float3 l=abs(mul((float3x3)unity_WorldToObject,n));
                 float2 uv=l.y>0.7 ? v.local.xz : float2(l.x>l.z?v.local.z:v.local.x,v.local.y);
                 bool deck=v.uv.z>0.5;
-                if(deck) uv=v.uv.xy;
+                bool railway=v.uv.z< -0.5;
+                if(deck || railway) uv=v.uv.xy;
                 float2 px=max(0.0001,fwidth(uv));
                 float detail=saturate(1-9*max(px.x,px.y));
                 float dirt=mottling(uv*0.36)+0.48*mottling(uv*1.7);
                 float pits=mottling(uv*17)+0.8*mottling(uv*67);
                 float wet=mottling(uv*float2(4,0.19));
-                float2 panel=deck ? float2(5,8) : float2(2.5,2);
+                float2 panel=deck || railway ? float2(5,8) : float2(2.5,2);
                 float shade=1+0.145*dirt+0.098*grain(floor(uv/panel))+detail*0.24*pits;
                 shade-=0.32*max(stripe(uv.x,panel.x,0.021,px.x),stripe(uv.y,panel.y,0.022,px.y));
                 float3 albedo=v.color.rgb;
-                if(deck)
+                if(railway)
+                {
+                    float edge=-v.uv.z-abs(uv.x);
+                    float apron=1-smoothstep(7.7,8,edge);
+                    float caution=stripe(edge-6.2,1000,0.32,px.x);
+                    float hatch=stripe(uv.y+edge,6,0.56,px.y+px.x)*step(6.55,edge)*step(edge,7.8);
+                    float wear=saturate(0.8+dirt+detail*pits);
+                    shade*=0.7+0.25*apron+0.085*wet;
+                    shade-=0.22*stripe(uv.y,48,0.25,px.y);
+                    albedo=lerp(albedo,float3(0.96,0.68,0.26),wear*(caution+hatch));
+                }
+                else if(deck)
                 {
                     float paint=saturate(0.72+dirt+detail*pits);
                     float x=abs(uv.x);
@@ -108,7 +120,12 @@ Shader "Finity/ConcreteViaduct"
                 float direct=saturate(dot(n,_BridgeLight))*step(0,_BridgeLight.y)*BridgeSun(v.world+n*0.53);
                 float3 rgb=albedo*shade*(ambient+direct*_PlanetSunColor*float3(1,0.92,0.81));
                 float3 ray=v.world-_WorldSpaceCameraPos;
-                return float4(BridgeHaze(rgb,normalize(ray),length(ray)),1);
+                // Most of the haze is near the ground. Keep the open junction
+                // visible from above while still fading out before the mesh limit.
+                float overhead=smoothstep(700,1300,_WorldSpaceCameraPos.y);
+                float edge=smoothstep(1250,2150,length(ray.xz));
+                float opticalDistance=length(ray)*(1-0.55*overhead*(1-edge));
+                return float4(BridgeHaze(rgb,normalize(ray),opticalDistance),1);
             }
             ENDCG
         }

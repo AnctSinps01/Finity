@@ -113,27 +113,20 @@ public static class GridRenderCheck
             var rt=new RenderTexture(768,768,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);rt.Create();camera.targetTexture=rt;camera.aspect=1;
             var previous=RenderTexture.active;
             var tex=new Texture2D(768,768,TextureFormat.RGBA32,false,true);
-            int blueNear=0,whiteNear=0,redFar=0,grayFar=0;
+            material.SetInt("_TransportTierMask",0);
             foreach(float altitudeMeters in new[]{50f,200000f})
             {
                 view.SetAltitudeMeters(altitudeMeters);
                 for(int i=0;i<5;i++)camera.Render();
                 RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
-                var pixels=tex.GetPixels32();int blue=0,white=0,gray=0,red=0;
-                foreach(var p in pixels)
+                foreach(var p in tex.GetPixels32())
                 {
-                    if(p.b>p.r+30&&p.b>p.g+30)blue++;
-                    if(p.r>248&&p.g>248&&p.b>248)white++;
-                    if(Math.Abs(p.r-p.g)<12&&Math.Abs(p.g-p.b)<18&&p.r>100&&p.r<245)gray++;
-                    if(p.r>235&&p.g<220&&p.b<220)red++;
+                    if(p.b>p.r+5 || p.r<80 || p.r>185 || p.r-p.b<4)
+                        throw new Exception($"Unexpected ground tint / legacy debug layer at {altitudeMeters}m: {p}");
                 }
-                Debug.Log($"[LayeredRoadCheck] altitude={altitudeMeters:G}m blueTiles={blue} whiteGaps={white} grayGround={gray} redTransport={red}");
-                if(altitudeMeters<100){blueNear=blue;whiteNear=white;}else{redFar=red;grayFar=gray;}
                 System.IO.Directory.CreateDirectory("Review");
                 System.IO.File.WriteAllBytes($"Review/layers-{altitudeMeters:G}m.png",tex.EncodeToPNG());
             }
-            if(blueNear<100||whiteNear<100)throw new Exception("Final blue tiles or pure-white gaps were not visible at near altitude");
-            if(redFar<1&&grayFar<1)throw new Exception("No fixed-width road surface was detected at elevated test altitude");
             var cache=network.GetType().GetField("adaptiveCache",F).GetValue(network);
             var stats=new uint[8];((FinityDemo.AdaptiveCellCache)cache).Counters.CopyTo(stats);
             Debug.Log($"[LayeredRoadCheck] leaves={stats[1]} depth={stats[2]} budgetRejects={stats[5]} precisionRejects={stats[6]}");
@@ -194,46 +187,6 @@ public static class GridRenderCheck
                 if(mid.r-mid.g<90)throw new Exception($"Tier {tier} missing at known midpoint: {mid}");
                 view.SetAltitudeMeters(1274200);
             }
-            material.SetInt("_TransportTierMask",7);
-            var metric=AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Editor/RoadMetricAudit.compute");
-            if(metric==null)throw new Exception("RoadMetricAudit.compute missing from validation project");
-            using(var results=new ComputeBuffer(7,4))
-            {
-                metric.SetFloat("_EarthRadiusMeters",6371000f);metric.SetBuffer(0,"_Results",results);metric.Dispatch(0,1,1,1);
-                var values=new float[7];results.GetData(values);
-                foreach(int id in new[]{0,1,2,5,6})if(Math.Abs(values[id]-2.5f)>0.0001f)throw new Exception("Road width differs across side, endpoint order, or chart rotation");
-                if(values[3]<1e19f||values[4]<1e19f)throw new Exception("Round end cap is still generated beyond segment endpoints");
-                Debug.Log("[RoadSeamCheck] GPU bothSides=2.5m reversedEndpoints=2.5m rotatedChart=2.5m beyondEndpoints=absent");
-            }
-            var nodeBuffer=(ComputeBuffer)cache.GetType().GetProperty("Nodes").GetValue(cache);
-            var frameBuffer=(ComputeBuffer)cache.GetType().GetProperty("Frames").GetValue(cache);
-            var vertexBuffer=(ComputeBuffer)cache.GetType().GetProperty("Vertices").GetValue(cache);
-            var rootNode=new FinityDemo.AdaptiveCellNode[1];nodeBuffer.GetData(rootNode,0,0,1);
-            var frame=new Vector4[3];frameBuffer.GetData(frame,0,0,3);
-            var polygon=new Vector2[FinityDemo.PlanetDetail.PolygonCapacity];vertexBuffer.GetData(polygon,0,0,polygon.Length);
-            int chosen=0;float longest=0;
-            for(int k=0;k<rootNode[0].count;k++){float length=(polygon[k]-polygon[(k+1)%(int)rootNode[0].count]).sqrMagnitude;if(length>longest){longest=length;chosen=k;}}
-            Vector2 qa=(Vector2)rootNode[0].domain+rootNode[0].domain.z*polygon[chosen];
-            Vector2 qb=(Vector2)rootNode[0].domain+rootNode[0].domain.z*polygon[(chosen+1)%(int)rootNode[0].count];
-            Vector3 va=((Vector3)frame[2]+qa.x*(Vector3)frame[0]+qa.y*(Vector3)frame[1]).normalized;
-            Vector3 vb=((Vector3)frame[2]+qb.x*(Vector3)frame[0]+qb.y*(Vector3)frame[1]).normalized;
-            Vector3 center=(va+vb).normalized,tangent=(vb-va).normalized;
-            controller.GetType().GetField("orbitRotation",F).SetValue(controller,Quaternion.LookRotation(-center,tangent));
-            view.SetAltitudeMeters(150);
-            material.SetInt("_TransportTierMask",0);
-            for(int i=0;i<5;i++)camera.Render();
-            RenderTexture.active=rt;tex.ReadPixels(new Rect(0,0,768,768),0,0);tex.Apply();
-            var seamPixels=tex.GetPixels32();int seamGray=0;
-            double pixelsPerMeter=768/(300*Math.Tan(Math.PI/6));
-            foreach(float meters in new[]{-20f,0f,20f})
-            {
-                int px=384+(int)Math.Round(meters*pixelsPerMeter);
-                var p=seamPixels[384*768+px];
-                if(p.r>160&&p.r<220&&Math.Abs(p.r-p.g)<12&&Math.Abs(p.g-p.b)<12)seamGray++;
-            }
-            System.IO.File.WriteAllBytes("Review/coarse-shared-edge.png",tex.EncodeToPNG());
-            if(seamGray!=3)throw new Exception($"Ground partition seam has mismatched sides: graySamples={seamGray}/3");
-            Debug.Log("[RoadSeamCheck] actualCoarseBoundary grayAtMinus20m=YES center=YES plus20m=YES");
             material.SetInt("_TransportTierMask",7);
             if(unityError)throw new Exception("Unity reported a rendering error");
             UnityEngine.Object.DestroyImmediate(tex);camera.targetTexture=null;RenderTexture.active=previous;rt.Release();

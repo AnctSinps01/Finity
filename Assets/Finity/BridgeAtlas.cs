@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace FinityDemo
 {
     // One undirected edge of the existing spherical transport partition.
-    public sealed class BridgeArc
+    public sealed partial class BridgeArc
     {
         public readonly int Tier, SiteA, SiteB, Count;
         public readonly double Radius, Height, Width, Length, Span;
@@ -12,10 +12,12 @@ namespace FinityDemo
         readonly double cap;
         internal readonly Corner[] Corners = new Corner[4];
         internal TransferPier.Dock Gate;
+        internal double CityGate=double.NegativeInfinity;
 
         internal BridgeArc(int tier,int a,int b,PlanetVector start,PlanetVector end)
         {
             Tier=tier; SiteA=a; SiteB=b;
+            if(IsRail) Turns=new Turn[4];
             Height=PlanetDetail.TransportRoadHeightsMeters[tier];
             Radius=PlanetDetail.EarthRadiusMeters+Height;
             Width=PlanetDetail.TransportRoadWidthsMeters[tier];
@@ -98,6 +100,7 @@ namespace FinityDemo
         readonly List<BridgeArc> arcs=new List<BridgeArc>();
         public IReadOnlyList<BridgeArc> Arcs => arcs;
         public TransferPier Transfer { get; private set; }
+        public BridgeArc RailPreview { get; private set; }
         readonly Dictionary<(int,PlanetVector),List<BridgeArc>> ends=new Dictionary<(int,PlanetVector),List<BridgeArc>>();
 
         internal void Add(int tier,int a,int b,PlanetVector start,PlanetVector end)
@@ -132,11 +135,24 @@ namespace FinityDemo
                         int index=(start ? 0 : 2)+(sine<0 ? 0 : 1);
                         edge.Corners[index]=new BridgeArc.Corner(dir.Dot(away),Math.Abs(sine),edge.Width,
                             Math.Min(edge.Length,other.Length));
+                        if(edge.IsRail)
+                            edge.JoinRail(index,p,dir,other,away);
                     }
                 }
             }
             ends.Clear();
             Transfer=TransferPier.Locate(arcs);
+            var sun=new PlanetVector(0.410,0.574,-0.709);
+            foreach(var arc in arcs)
+            {
+                if(!arc.IsRail) continue;
+                arc.PlanApproaches();
+                if(arc.Tier==0 && arc.HasFlyover && arc.End.Dot(sun)>0.46 &&
+                    arc.End.Dot(sun)<0.76 && arc.Turns[3].Trim>850 && arc.Turns[3].Trim<1300 &&
+                    arc.Turns[2].Trim<1200 && arc.Turns[2].Trim>710)
+                    RailPreview ??= arc;
+            }
+            RailPreview ??= arcs.Find(a=>a.HasFlyover && a.End.Dot(sun)>0.4);
         }
 
         // Pick an actual daylight crossing for the preview. No additional roads

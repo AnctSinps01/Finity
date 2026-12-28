@@ -141,7 +141,6 @@ public static class TransportPerspectiveCheck
                 material.SetBuffer("_CellSites",sites);material.SetBuffer("_RootRanges",ranges);material.SetBuffer("_RootNeighbors",neighbors);material.SetBuffer("_TransportEdgeEndpoints",endpoints);
                 material.SetTexture("_TransportLookup0",lookup);material.SetInt("_TransportSiteBase0",0);material.SetInt("_TransportTierMask",1);
                 material.SetFloat("_PlanetAmbientLight",1);material.SetColor("_PlanetSunColor",Color.black);
-                material.SetFloat("_FinalTileSizeMeters",0);
                 var target=new RenderTexture(W,H,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);target.Create();camera.targetTexture=target;camera.aspect=W/(float)H;
                 var tex=new Texture2D(W,H,TextureFormat.RGBA32,false,true);
                 var oldShader=AssetDatabase.LoadAssetAtPath<Shader>("Assets/Editor/BeforeTransportFix.shader");

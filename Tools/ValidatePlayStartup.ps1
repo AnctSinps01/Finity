@@ -15,6 +15,7 @@ Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/WalkingCheck.cs') (Jo
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/VerticalWalkCheck.cs') (Join-Path $destination 'Assets/Editor/VerticalWalkCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/BridgeWalkCheck.cs') (Join-Path $destination 'Assets/Editor/BridgeWalkCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/TransferWalkCheck.cs') (Join-Path $destination 'Assets/Editor/TransferWalkCheck.cs')
+Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/DistrictWalkCheck.cs') (Join-Path $destination 'Assets/Editor/DistrictWalkCheck.cs')
 $log = Join-Path $destination 'PlayStartup.log'
 # Both modes enter the editor player loop. Keep the graphics device for the real render loop.
 $arguments = '-projectPath "{0}" -executeMethod PlayModeStartupCheck.Run -logFile "{1}"' -f $destination,$log
@@ -24,5 +25,5 @@ $process = Start-Process -FilePath $Unity -ArgumentList $arguments -WindowStyle 
 $process.WaitForExit()
 if ($process.ExitCode -ne 0) { throw "Unity Play validation failed ($($process.ExitCode)); see $log" }
 if (-not (Select-String -LiteralPath $log -SimpleMatch '[PlayModeStartupCheck] OK two real Play startups' -Quiet)) { throw "No completion marker; see $log" }
-Select-String -LiteralPath $log -Pattern 'kGfxThreadingMode|query survived GPU disposal|OK two real Play|\[Walking\]|\[Vertical\]|\[Bridge\]|\[Transfer\]'
+Select-String -LiteralPath $log -Pattern 'kGfxThreadingMode|query survived GPU disposal|OK two real Play|\[Walking\]|\[Vertical\]|\[Bridge\]|\[Transfer\]|\[City\]|\[Quarry\]|\[Infill\]|\[Sun\]'
 Write-Host "Play validation passed. Event log: $(Join-Path $destination 'StartupEvents.log')"
