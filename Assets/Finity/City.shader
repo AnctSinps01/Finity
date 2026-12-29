@@ -30,6 +30,7 @@ Shader "Finity/City"
             float4 Frag(Output i):SV_Target
             {
                 float3 d=i.world-_WorldSpaceCameraPos;
+                clip(CityDetailWeight(d)-.0001);
                 float3 n=normalize(cross(ddy(i.world),ddx(i.world)));
                 n*=dot(n,d)>0 ? -1 : 1;
                 float3 localN=abs(mul((float3x3)unity_WorldToObject,n));

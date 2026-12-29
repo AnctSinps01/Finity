@@ -1,6 +1,12 @@
 #ifndef FINITY_CITY_AIR
 #define FINITY_CITY_AIR
 float _CityFlying;
+float _CityDetail;
+// Roll the near view off inside the guaranteed 4.4 km residency disc.
+float CityDetailWeight(float3 delta)
+{
+    return _CityDetail*(1-smoothstep(3000,4250,length(delta.xz)));
+}
 sampler2D _CitySunHeights;
 // Afternoon study light in the transported tangent frame.
 static const float3 CityLight=float3(-.578,.712,-.399);
@@ -28,10 +34,16 @@ float3 CitySky(float3 ray)
     return air+float3(1,.78,.49)*(.25*pow(sun,6)+.65*pow(sun,180)+.7*smoothstep(.9999,1,sun));
 }
 
+float3 CityHazeAt(float3 rgb,float3 delta,float air)
+{
+    if(air<=.0001) return rgb;
+    float distance=length(delta.xz);
+    float haze=(1-exp2(-distance/26000-abs(delta.y)/44000))*air;
+    return lerp(rgb,CitySky(normalize(delta)),.88*haze);
+}
+
 float3 CityHaze(float3 rgb,float3 delta)
 {
-    float distance=length(delta.xz);
-    float haze=1-exp2(-distance/3200-abs(delta.y)/11500);
-    return lerp(rgb,CitySky(normalize(delta)),lerp(haze,1,smoothstep(2850,4250,distance)));
+    return CityHazeAt(rgb,delta,saturate(_CityFlying));
 }
 #endif

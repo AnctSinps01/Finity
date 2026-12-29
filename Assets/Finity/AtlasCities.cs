@@ -9,12 +9,13 @@ namespace FinityDemo
         AtlasLayer beforeCities;
         bool railsBeforeCities;
         Texture2D[] cityMaps;
-        CityRelief relief;
+        ParcelMassStream relief;
         public bool InRelief => Layer==AtlasLayer.Relief && relief!=null && CityModel==null;
+        internal bool ReliefUsesEnabled => relief?.UsesEnabled==true;
         internal void FollowRelief()
         {
             if(tab==Tab.Cities && cityMaps==null && PrepareCities()) ApplyCityLayer();
-            relief?.Follow(view);
+            relief?.Follow(null,InRelief);
         }
         GrowthChart cityCut;
         public MassingPreview CityModel { get; private set; }
@@ -34,7 +35,7 @@ namespace FinityDemo
             }
             CloseModel();
             Layer=layer;
-            if(Layer==AtlasLayer.Relief && view.AltitudeMeters<400000)
+            if(Layer==AtlasLayer.Relief && view.AltitudeMeters<12000)
                 view.SetAltitudeMeters(1600000);
             if(!PrepareCities()) material.SetInt("_PlanMode",(int)AtlasLayer.Resources);
             else ApplyCityLayer();
@@ -44,9 +45,8 @@ namespace FinityDemo
         {
             material.SetInt("_PlanMode",(int)Layer);
             if(Layer==AtlasLayer.Relief)
-                relief ??= new CityRelief(view.GetComponent<Camera>(),Cities);
-            relief?.Show(InRelief);
-            relief?.Follow(view);
+                relief ??= new ParcelMassStream(world,Cities,view.Space,true);
+            relief?.Follow(null,InRelief);
         }
 
         bool PrepareCities()
@@ -79,14 +79,16 @@ namespace FinityDemo
 
         internal void ToggleModelUses()
         {
-            if(cityCut==null) CityModel?.ToggleUses();
+            if(cityCut!=null) return;
+            if(CityModel!=null) CityModel.ToggleUses();
+            else if(InRelief) relief?.ToggleUses();
         }
 
         public void OpenModel(bool section=false)
         {
             if(tab!=Tab.Cities || !PrepareCities()) return;
             CityModel ??= new MassingPreview(Cities.Build(world.Cells,world.Bridges,Selection));
-            relief?.Show(false);
+            relief?.SetVisible(false);
             if(section) cityCut ??= new GrowthChart(CityModel.Plan);
             else { cityCut?.Dispose(); cityCut=null; }
         }
@@ -97,7 +99,7 @@ namespace FinityDemo
             cityCut=null;
             CityModel?.Dispose();
             CityModel=null;
-            if(InRelief) { relief.Show(true); FollowRelief(); }
+            if(InRelief) FollowRelief();
         }
 
         void DisposeCities()
@@ -173,8 +175,10 @@ namespace FinityDemo
             {
                 if(Layer==AtlasLayer.Relief)
                 {
-                    Text(14,423,$"Surface envelope    /    Rise × {CityRelief.Exaggeration}",ink);
-                    Text(14,444,"Click a ridge to sample its actual height",muted,11);
+                    Text(14,423,$"Adaptive parcels   /   1 : 1   ({relief?.VisibleHeightAt(Selection):N0} m)",ink);
+                    Text(14,444,relief!=null && relief.VisibleParcels>0
+                        ? $"{relief.VisibleParcels:N0} volumes  (L{relief.MinVisibleLevel}–L{relief.MaxVisibleLevel})   /   U  uses"
+                        : "Scroll down to street   /   U  uses",muted,11);
                 }
                 else if(Layer==AtlasLayer.Zoning)
                 {
@@ -212,7 +216,7 @@ namespace FinityDemo
             if(byUse) Text(14,498,"Legend shows blocks per use",amber,11,true);
             else if(cityCut?.Selected is { } hit)
                 Text(14,498,$"#{hit.Id}    /    {hit.PrimaryUse?.ToString() ?? hit.Kind.ToString()}",amber,12,true);
-            else Text(14,498,$"Town axis    {town.Orientation}°    /    Batch    {town.Batch}",muted,11);
+            else Text(14,498,$"District axis    {CityGrid.DistrictOrientation(world.Cells.Seed,Address)}°    /    Batch    {town.Batch}",muted,11);
             if(Button(14,546,122,"3D model",cityCut==null)) OpenModel();
             if(Button(140,546,122,"Section",cityCut!=null)) OpenModel(true);
             if(Button(14,582,248,"Return to map     [Esc]")) CloseModel();

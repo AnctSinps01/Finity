@@ -14,7 +14,7 @@ namespace FinityDemo
         void RememberCity()
         {
             mapReturn=movementMode ? (radial,heading,AltitudeMeters,movementPitchDegrees,
-                Flight?.Uses.Enabled==true,Walker!=null) : null;
+                (content as PlayWorld)?.UsesEnabled==true,Walker!=null) : null;
         }
 
         void ReturnFromAtlas()
@@ -33,7 +33,7 @@ namespace FinityDemo
             AltitudeMeters=saved.height;
             movementPitchDegrees=saved.pitch;
             UpdateCamera();
-            if(saved.uses) Flight?.Uses.Toggle();
+            if(saved.uses && content is PlayWorld live && !live.UsesEnabled) live.ToggleUses();
             if(saved.walking)
             {
                 SetWalking(true);
@@ -50,7 +50,8 @@ namespace FinityDemo
         }
 
         double FlightSpeed => (Input.GetKey(KeyCode.LeftControl) ? .075 : Input.GetKey(KeyCode.LeftShift) ? 3.5 : 1)*
-            (AltitudeMeters<35 ? 14 : Math.Clamp(90+.14*AltitudeMeters,90,680));
+            (AltitudeMeters<35 ? 14 : AltitudeMeters<=12000 ? Math.Clamp(90+.14*AltitudeMeters,90,680) :
+             Math.Min(MaxHeight,680+(AltitudeMeters-12000)*.65));
 
         public void FlyCity(PlanetVector pin)
         {
@@ -74,15 +75,43 @@ namespace FinityDemo
             CityOverview();
         }
 
+        void EnterCityFromRelief(PlanetVector pin,double altitude)
+        {
+            var world=SphericalRoadNetwork.Instance;
+            if(world==null || !world.Administration.IsCompletedSuccessfully) return;
+            bool carryUses=Atlas?.ReliefUsesEnabled==true;
+            if(content is not PlayWorld) CloseScene();
+            mapReturn=null;
+            flightOrigin=pin.Unit;
+            hideFlightPanel=false;
+            lastBridge=0;
+            ReadFrame(out _,out var orbitUp,out _);
+            Atlas?.Show(AtlasLayer.Off);
+            StopWalking();
+            if(!movementMode)
+            {
+                CaptureMovement();
+                movementMode=true;
+            }
+            dragging=false;
+            radial=flightOrigin;
+            heading=Tangent(orbitUp,radial);
+            movementPitchDegrees=-90;
+            AltitudeMeters=altitude;
+            ResumeMovementLook();
+            UpdateCamera();
+            if(carryUses && content is PlayWorld live && !live.UsesEnabled) live.ToggleUses();
+        }
+
         public void CityOverview()
         {
             var world=SphericalRoadNetwork.Instance;
             var survey=world.Administration.Result;
             var q=survey.Cities.Query(flightOrigin);
-            var chart=CityGrid.TownFrame(world.Cells,survey.Cities,world.Cells.GetCellId(flightOrigin,AdministrativeSurvey.Level));
+            var chart=CityGrid.TownFrame(world.Cells,survey.Cities,world.Cells.GetCellId(flightOrigin,CityGrid.Level));
             var frame=new PlanetFrame(flightOrigin,chart.Forward);
-            double height=q.Height*1.23+460;
-            double back=Math.Clamp(1150+q.Height*.34,1150,2700);
+            double height=q.Height*1.23+320;
+            double back=Math.Clamp(850+q.Height*.45,850,2200);
             Survey(frame.SurfacePoint(0,0,q.Height*.9),frame.SurfacePoint(0,-back,height));
         }
 
@@ -142,11 +171,28 @@ namespace FinityDemo
             return true;
         }
 
+        double ZoomFloor(double bed)
+        {
+            if(Flight==null || AltitudeMeters<=0) return bed;
+            double floor=Flight.SurfaceBelow(radial,AltitudeMeters,bed);
+            // The viaducts already own collision meshes while flying.
+            if(Viaducts?.Count>0)
+            {
+                Physics.SyncTransforms();
+                var frame=Space.Frame;
+                var ray=new Ray(frame.ToLocal(PositionMeters),frame.ToLocalDirection(radial*(-1)));
+                if(Physics.Raycast(ray,out var hit,(float)(AltitudeMeters-floor)))
+                    floor=Math.Max(floor,frame.ToGlobal(hit.point).Length-PlanetDetail.EarthRadiusMeters);
+            }
+            return floor;
+        }
+
         double FlightHeight(double requested)
         {
+            if(Flight==null) return Math.Clamp(requested,LocalBed()+3,MaxHeight);
             if(!Flight.Air(radial,AltitudeMeters,out var floor,out var ceiling)) return AltitudeMeters;
             double margin=double.IsInfinity(ceiling) ? (floor<0 ? .8 : 3) : Math.Min(.8,(ceiling-floor)*.4);
-            return Math.Clamp(requested,floor+margin,Math.Min(12000,ceiling-margin));
+            return Math.Clamp(requested,floor+margin,double.IsInfinity(ceiling) ? MaxHeight : ceiling-margin);
         }
 
         void FlyVertical()
@@ -155,24 +201,27 @@ namespace FinityDemo
             if(up!=0)
             {
                 double requested=AltitudeMeters+up*FlightSpeed*Time.deltaTime;
-                AltitudeMeters=Flight!=null ? FlightHeight(requested) : Math.Clamp(requested,LocalBed()+3,12000);
+                AltitudeMeters=Flight!=null ? FlightHeight(requested) : Math.Clamp(requested,LocalBed()+3,MaxHeight);
             }
             if(Input.GetKeyDown(KeyCode.G)) VisitShaft();
-            if(Flight!=null && Input.GetKeyDown(KeyCode.Home)) CityOverview();
+            if((Flight!=null || Masses!=null) && Input.GetKeyDown(KeyCode.Home)) CityOverview();
             if(Input.GetKeyDown(KeyCode.B)) VisitCityBridge();
         }
 
         void FlightTools()
         {
             GUILayout.BeginHorizontal();
-            if(GUILayout.Button("Use tint    [U]")) Flight.Uses.Toggle();
-            GUI.enabled=Flight.CrossBridges>0 && Walker==null;
+            if(GUILayout.Button("Use tint    [U]")) (content as PlayWorld)?.ToggleUses();
+            GUI.enabled=Flight!=null && Flight.CrossBridges>0 && Walker==null;
             if(GUILayout.Button("Nearby bridge    [B]")) VisitCityBridge();
-            GUI.enabled=Walker==null && Flight.Shafts>0;
+            GUI.enabled=Flight!=null && Walker==null && Flight.Shafts>0;
             if(GUILayout.Button("Shaft    [G]")) VisitShaft();
             GUI.enabled=true;
             GUILayout.EndHorizontal();
-            GUILayout.Label($"{AltitudeMeters:N0} m     {Flight.Count} parcels     {Flight.Buildings:N0} buildings     {Flight.CrossDecks:N0} shared decks");
+            if(Flight!=null)
+                GUILayout.Label($"{AltitudeMeters:N0} m     {Flight.Count} parcels     {Flight.Buildings:N0} buildings     {Flight.CrossDecks:N0} shared decks");
+            else if(Masses!=null)
+                GUILayout.Label($"{AltitudeMeters:N0} m     {Masses.VisibleParcels:N0} parcel volumes     L{Masses.MinVisibleLevel}–L{Masses.MaxVisibleLevel}");
         }
 
         void DrawFlight()

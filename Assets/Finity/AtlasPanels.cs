@@ -17,7 +17,7 @@ namespace FinityDemo
             if(tab==Tab.Cities)
             {
                 CloseModel();
-                relief?.Show(false);
+                relief?.SetVisible(false);
                 Layer=beforeCities;
                 material.SetInt("_PlanMode",(int)Layer);
                 SetRails(railsBeforeCities);

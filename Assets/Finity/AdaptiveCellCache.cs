@@ -40,6 +40,38 @@ namespace FinityDemo
         public ComputeBuffer Frames { get; private set; }
         public ReadOnlySpan<uint> Counters => stats;
         public ReadOnlySpan<float> ProjectedAreas => projectedAreas;
+        internal float SplitThreshold { get; private set; }
+        public uint Revision { get; private set; }
+        internal ReadOnlySpan<AdaptiveCellNode> TreeNodes => nodes;
+        internal static CellId NodeId(in AdaptiveCellNode node) =>
+            new CellId((int)node.level + 1, ((ulong)node.pathHigh << 32) | node.pathLow);
+
+        internal void ExtractUnitPolygon(int index, Span<PlanetVector> ring, out int count, out PlanetVector unitCenter)
+        {
+            ref readonly var node = ref nodes[index];
+            count = (int)node.count;
+            var low = lows[index];
+            int root = (int)node.coarse;
+            Vector4 fx = chartFrames[root * 3], fy = chartFrames[root * 3 + 1], fz = chartFrames[root * 3 + 2];
+            double ox = (double)node.domain.x + low.x;
+            double oy = (double)node.domain.y + low.y;
+            double scale = node.domain.z;
+            PlanetVector sum = default;
+            int baseVertex = index * Stride;
+            for (int i = 0; i < count; i++)
+            {
+                Vector2 v = vertices[baseVertex + i];
+                double gx = ox + scale * v.x;
+                double gy = oy + scale * v.y;
+                var dir = new PlanetVector(
+                    fz.x + fx.x * gx + fy.x * gy,
+                    fz.y + fx.y * gx + fy.y * gy,
+                    fz.z + fx.z * gx + fy.z * gy).Unit;
+                ring[i] = dir;
+                sum += dir;
+            }
+            unitCenter = sum.Unit;
+        }
         readonly float[] projectedAreas;
         public int RootCount { get; private set; }
         public int Capacity { get; private set; }
@@ -52,7 +84,7 @@ namespace FinityDemo
         public bool Frozen;
 
         readonly PlanetCells cells;
-        readonly CellProjection projection = new CellProjection();
+        readonly CellProjection projection;
         readonly AdaptiveCellNode[] nodes;
         readonly Vector2[] vertices, lows;
         readonly Vector4[] planes;
@@ -83,6 +115,7 @@ namespace FinityDemo
             this.cells = cells;
             RootCount = cells.Roots.Length;
             Capacity = RootCount + PlanetDetail.ChildGroupBudget*4;
+            projection = new CellProjection(Capacity);
             nodes = new AdaptiveCellNode[Capacity];
             projectedAreas = new float[Capacity];
             vertices = new Vector2[Capacity*Stride];
@@ -185,11 +218,13 @@ namespace FinityDemo
             if (settleUpdates <= 0) return;
             settleUpdates--;
             float threshold = camera.pixelWidth*(float)camera.pixelHeight/Mathf.Max(1,TargetCells)*Mathf.Max(1,Allowance);
+            SplitThreshold=threshold;
             projection.Configure(view,projectionParams,camera.nearClipPlane,ProjectedAspectLimit);
             Array.Clear(stats,1,7);
 
             highestBlock = 0;
             for (int i=0;i<RootCount;i++) Visit(i,threshold);
+            Revision++;
             int used = RootCount+4*highestBlock;
             if (stats[3] != 0)
             {
@@ -281,6 +316,7 @@ namespace FinityDemo
                     return false;
                 }
                 nodes[id].parent = (uint)index;
+                projection.Invalidate(id);
             }
             stats[0]--;
             stats[3]++;

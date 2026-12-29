@@ -47,6 +47,8 @@ namespace FinityDemo
         ComputeBuffer partitionSitesBuffer, partitionRootRangesBuffer, partitionRootNeighborsBuffer;
 
         AdaptiveCellCache adaptiveCache;
+        internal AdaptiveCellCache Adaptive => adaptiveCache;
+        internal event Action<Camera> AdaptiveUpdated;
         public PlanetCells Cells { get; private set; }
         public ResourceSurvey Plan { get; private set; }
         // Shared on demand by the atlas and future local planning queries.
@@ -60,6 +62,7 @@ namespace FinityDemo
             if (adaptiveCache == null) return;
             adaptiveCache.UpdateForCamera(camera);
             Status = adaptiveCache.Status;
+            AdaptiveUpdated?.Invoke(camera);
         }
 
         public static string Status { get; private set; } = "Waiting for scene startup";

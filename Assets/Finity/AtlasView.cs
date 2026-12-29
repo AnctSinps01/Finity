@@ -125,7 +125,7 @@ namespace FinityDemo
             if(InRelief)
             {
                 var ray=(view.Forward+view.Right*x+view.Up*y).Unit;
-                if(!relief.Hit(view.PositionMeters,ray,out var point)) return false;
+                if(!relief.Hit(camera,view.PositionMeters,ray,out var point)) return false;
                 Select(point);
                 return true;
             }
@@ -143,7 +143,7 @@ namespace FinityDemo
             double z=point.Dot(view.Normal),d=1+view.AltitudeMeters/R;
             pixel=default;
             if(z*d<=1) return false;
-            if(InRelief && relief.Hit(default,point,out var surface))
+            if(InRelief && relief.Hit(cam,default,point,out var surface))
             {
                 point=surface*(1/R);
                 z=point.Dot(view.Normal);

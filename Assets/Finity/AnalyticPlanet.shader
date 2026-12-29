@@ -48,6 +48,11 @@ Shader "Finity/AnalyticPlanet"
 
             float3 SurfaceLighting(float3 normal)
             {
+                if(_PlanMode==12)
+                {
+                    float3 reliefKey=normalize(-0.58*_PlanetCameraRight+0.56*_PlanetCameraUp-0.59*_PlanetCameraForward);
+                    return float3(.30,.35,.39)+saturate(dot(normalize(normal),reliefKey))*float3(.82,.76,.66);
+                }
                 float daylight=saturate(dot(normalize(normal),normalize(_PlanetLightDirection)));
                 return _PlanetAmbientLight.xxx+0.8*daylight*_PlanetSunColor;
             }
@@ -98,7 +103,7 @@ Shader "Finity/AnalyticPlanet"
                 float3 dy=(dpdy-p*dot(p,dpdy))*inverseLength;
                 float2 distanceDerivative=radius*float2(dot(dx,distanceGradient),dot(dy,distanceGradient));
                 float footprint=length(distanceDerivative);
-                if(_PlanMode>0) widthMeters=max(widthMeters,1.32*footprint);
+                if(_PlanMode>0 && _PlanMode!=12) widthMeters=max(widthMeters,1.32*footprint);
                 return TransportBandCoverage(distanceMeters,widthMeters,footprint);
             }
 
@@ -207,7 +212,6 @@ Shader "Finity/AnalyticPlanet"
             {
                 float2 screen=(input.uv+_AuditPixelOffset/_ScreenParams.xy)*2.0-1.0;
                 float3 rayLocal=normalize(float3(screen.x*_PlanetTanHalfFov*_PlanetAspect,screen.y*_PlanetTanHalfFov,1));
-                if(_PlanMode==12) discard; // The displaced urban shell supplies its own depth.
                 float3 basis=_PlanetRadial;
                 float groundDistance;
                 float3 groundOffset;
@@ -255,8 +259,9 @@ Shader "Finity/AnalyticPlanet"
                     }
                 }
 
+                bool isRelief=(_PlanMode==12);
                 float3 normal=normalize(basis+_PlanetRadialLo+groundOffset);
-                if(groundHit && _PlanMode>0)
+                if(groundHit && _PlanMode>0 && !isRelief)
                 {
                     if(_PlanMode==7 || _PlanMode==98)
                         color=AdminColor(basis,groundOffset,dpdx,dpdy,dot(-rayLocal,_PlanetRadialView));
@@ -270,28 +275,32 @@ Shader "Finity/AnalyticPlanet"
                         color=lerp(color,_PlanMode==6 ? _PlanColors[27].rgb : float3(1,0.93,0.68),coverage*0.86);
                     }
                 }
+                else if(groundHit && isRelief)
+                    color=float3(.42,.41,.38)*SurfaceLighting(normal);
                 else if(groundHit)
                     color=float3(.49,.477,.429)*SurfaceLighting(normal);
 
                 float3 ray=mul((float3x3)UNITY_MATRIX_I_V,float3(rayLocal.xy,-rayLocal.z));
-                if(_CityFlying>0 && _PlanMode==0)
+                float fly=(_PlanMode==0) ? saturate(_CityFlying) : 0;
+                if(fly>0 && _PlanetAltitudeMeters<0)
                 {
-                    // The same horizontal haze limit on ground and buildings
-                    // conceals the edge of residency, even from high above.
-                    FragmentOutput flight;
-                    if(_PlanetAltitudeMeters<0) groundHit=false;
-                    float d=groundHit ? groundDistance : _ProjectionParams.z;
-                    float3 delta=ray*d;
-                    float3 soil=float3(.39,.39,.37)*(.38+.58*CitySun(_WorldSpaceCameraPos+delta));
-                    flight.color=half4(groundHit ? CityHaze(soil,delta) : CitySky(ray),1);
+                    FragmentOutput underground;
+                    float d=_ProjectionParams.z;
+                    underground.color=half4(CitySky(ray),1);
                     float4 projected=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*d,1));
-                    flight.depth=saturate(projected.z/projected.w);
+                    underground.depth=saturate(projected.z/projected.w);
                     #if !UNITY_REVERSED_Z
-                        flight.depth=(flight.depth-UNITY_NEAR_CLIP_VALUE)/(1.0-UNITY_NEAR_CLIP_VALUE);
+                        underground.depth=(underground.depth-UNITY_NEAR_CLIP_VALUE)/(1.0-UNITY_NEAR_CLIP_VALUE);
                     #endif
-                    return flight;
+                    return underground;
                 }
-                if(groundHit && _BridgeAir>0 && _PlanMode==0)
+                if(groundHit && fly>0)
+                {
+                    float3 delta=ray*groundDistance;
+                    float3 soil=float3(.39,.39,.37)*(.38+.58*CitySun(_WorldSpaceCameraPos+delta));
+                    color=lerp(color,soil,fly);
+                }
+                else if(groundHit && _BridgeAir>0 && _PlanMode==0)
                 {
                     float3 p=_WorldSpaceCameraPos+ray*groundDistance;
                     float3 light=float3(0.29,0.36,0.43)+BridgeSun(p)*saturate(_BridgeLight.y)*_PlanetSunColor;
@@ -299,14 +308,29 @@ Shader "Finity/AnalyticPlanet"
                     color=lerp(color,soil,_BridgeAir);
                 }
                 float surfaceDistance=groundHit?groundDistance:1e30;
-                if(_PlanMode==0)
+                if(_PlanMode==0 || isRelief)
                 {
                     float d0,d1,d2;
                     float4 road0=TransportSample(rayLocal,basis,0,groundHit,groundDistance,d0);
                     float4 road1=TransportSample(rayLocal,basis,1,groundHit,groundDistance,d1);
                     float4 road2=TransportSample(rayLocal,basis,2,groundHit,groundDistance,d2);
                     bool anyRoad=(d0>0&&road0.a>1e-5)||(d1>0&&road1.a>1e-5)||(d2>0&&road2.a>1e-5);
-                    if(!groundHit&&!anyRoad&&_BridgeAir<=0)discard;
+                    if(!groundHit&&!anyRoad)
+                    {
+                        if(fly>.0001)
+                        {
+                            FragmentOutput skyOut;
+                            float d=_ProjectionParams.z;
+                            skyOut.color=half4(CitySky(ray)*fly,1);
+                            float4 skyClip=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*d,1));
+                            skyOut.depth=saturate(skyClip.z/skyClip.w);
+                            #if !UNITY_REVERSED_Z
+                                skyOut.depth=(skyOut.depth-UNITY_NEAR_CLIP_VALUE)/(1.0-UNITY_NEAR_CLIP_VALUE);
+                            #endif
+                            return skyOut;
+                        }
+                        if(_BridgeAir<=0 || isRelief) discard;
+                    }
                     if(d0>0&&road0.a>1e-5)surfaceDistance=min(surfaceDistance,d0);
                     if(d1>0&&road1.a>1e-5)surfaceDistance=min(surfaceDistance,d1);
                     if(d2>0&&road2.a>1e-5)surfaceDistance=min(surfaceDistance,d2);
@@ -321,7 +345,8 @@ Shader "Finity/AnalyticPlanet"
                 // Local Unity geometry and analytic intersections share metre depth.
                 float4 clipPosition=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*surfaceDistance,1));
                 FragmentOutput output;
-                if(_BridgeAir>0 && _PlanMode==0) color=BridgeHaze(color,ray,surfaceDistance);
+                if(fly>.0001) color=CityHaze(color,ray*surfaceDistance);
+                else if(_BridgeAir>0 && _PlanMode==0) color=BridgeHaze(color,ray,surfaceDistance);
                 output.color=half4(color,1);
                 output.depth=clipPosition.z/clipPosition.w;
                 #if !UNITY_REVERSED_Z

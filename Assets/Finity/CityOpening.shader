@@ -22,7 +22,11 @@ Shader "Finity/CityOpening"
                 v.ray=mul(unity_ObjectToWorld,p).xyz-_WorldSpaceCameraPos;
                 return v;
             }
-            half4 frag(Vertex v):SV_Target { return half4(CitySky(normalize(v.ray)),1); }
+            half4 frag(Vertex v):SV_Target
+            {
+                clip(CityDetailWeight(v.ray)-.0001);
+                return half4(CitySky(normalize(v.ray)),1);
+            }
             ENDHLSL
         }
     }

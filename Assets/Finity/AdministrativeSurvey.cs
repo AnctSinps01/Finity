@@ -60,7 +60,7 @@ namespace FinityDemo
                     q.Change.x,q.Geology.x,q.Geology.z);
             }
             Plan=new AdministrativePlan(world.Seed,land,contacts);
-            Cities=new UrbanSurvey(world,Plan,land,contacts);
+            Cities=new UrbanSurvey(world,Plan,land,contacts,polygons);
             for(int level=0;level<4;level++) Encode((Division)level);
             Milliseconds=clock.ElapsedMilliseconds;
         }

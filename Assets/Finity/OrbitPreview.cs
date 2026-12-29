@@ -136,7 +136,7 @@ namespace FinityDemo
             if(ToolsOpen) return;
             if(Input.GetKeyDown(KeyCode.U))
             {
-                if(Flight!=null) Flight.Uses.Toggle();
+                if(content is PlayWorld live) live.ToggleUses();
                 else Atlas?.ToggleModelUses();
             }
             if(Mapping && Input.GetKeyDown(KeyCode.F) && Atlas.Administration.IsCompletedSuccessfully)
@@ -199,28 +199,62 @@ namespace FinityDemo
                 }
             }
 
-            Zoom(Input.mouseScrollDelta.y);
+            ScrollZoom(Input.mouseScrollDelta.y);
             UpdateCamera();
+        }
+
+        double pendingWheel;
+        void ScrollZoom(float wheel)
+        {
+            if(Walker!=null || (Atlas?.InRelief!=true && !(content is PlayWorld && movementMode)))
+            {
+                pendingWheel=0;
+                Zoom(wheel);
+                return;
+            }
+            if(wheel*pendingWheel<0) pendingWheel=0;
+            pendingWheel+=wheel;
+            if(Math.Abs(pendingWheel)<.001) return;
+            double step=pendingWheel*(1-Math.Exp(-22*Math.Min(.05,Time.unscaledDeltaTime)));
+            if(Math.Abs(step)<.002) step=pendingWheel;
+            step=Math.Clamp(step,-.55,.55);
+            pendingWheel-=step;
+            Zoom((float)step);
         }
 
         public void Zoom(float wheel)
         {
             if(Walker!=null || Atlas?.Growth!=null || Atlas?.CityModel!=null || Mathf.Abs(wheel)<=.001f) return;
             double bed=LocalBed();
-            double h=Math.Max(MinHeight,AltitudeMeters-bed)*Math.Exp(-wheel*WheelExponent);
-            // Temporary cut between exaggerated relief and metre-scale flight.
-            // The wheel follows the centre of the view. F follows the pin.
-            if(Atlas?.InRelief==true && h<400000)
+            double factor=Math.Exp(-wheel*WheelExponent);
+            // Even a large scroll must populate the column before descending
+            // through it. Apply any remaining zoom relative to the first roof.
+            const double entry=CityStream.LoadAltitude;
+            if(Flight==null && wheel>0 && AltitudeMeters*factor<entry &&
+                (Atlas?.InRelief==true || (content is PlayWorld && movementMode && AltitudeMeters>=entry)))
             {
-                FlyCity(Normal);
+                factor*=AltitudeMeters/entry;
+                if(Atlas?.InRelief==true) EnterCityFromRelief(Normal,entry);
+                else SetAltitudeMeters(entry);
+                bed=LocalBed();
+            }
+            if(Flight!=null)
+            {
+                double surface=ZoomFloor(bed);
+                double remaining=Math.Max(MinHeight,AltitudeMeters-surface)*factor;
+                double desired=surface+remaining;
+                if(surface>bed && wheel>0) desired=Math.Min(AltitudeMeters,Math.Max(surface+3,desired));
+                AltitudeMeters=FlightHeight(desired);
                 return;
             }
-            double minimum=Flight!=null ? 3 : Atlas?.Layer==AtlasLayer.Relief ? 400000 : Mapping ? 2000 : MinHeight;
-            AltitudeMeters=Flight!=null ? FlightHeight(bed+h) : bed+Math.Clamp(h,minimum,Mapping ? 6*PlanetDetail.EarthRadiusMeters : MaxHeight);
+            double h=Math.Max(MinHeight,AltitudeMeters-bed)*factor;
+            double minimum=(content is PlayWorld && movementMode) ? 3 : Atlas?.Layer==AtlasLayer.Relief ? 12000 : Mapping ? 2000 : MinHeight;
+            AltitudeMeters=bed+Math.Clamp(h,minimum,Mapping ? 6*PlanetDetail.EarthRadiusMeters : MaxHeight);
         }
 
         public void ToggleTools()
         {
+            pendingWheel=0;
             dragging=false;
             if(Mapping) { ReturnFromAtlas(); return; }
             ToolsOpen=!ToolsOpen;
@@ -235,6 +269,7 @@ namespace FinityDemo
 
         public void SetAtlas(AtlasLayer layer)
         {
+            pendingWheel=0;
             dragging=false;
             if(layer!=AtlasLayer.Off)
             {
@@ -254,7 +289,7 @@ namespace FinityDemo
             UpdateCamera();
         }
 
-        internal void FocusAtlas(PlanetVector point,double height,PlanetVector? north=null)
+        public void FocusAtlas(PlanetVector point,double height,PlanetVector? north=null)
         {
             var frame=new PlanetFrame(point,north ?? Up);
             var n=frame.Up;
@@ -292,6 +327,7 @@ namespace FinityDemo
         SceneContent content;
         public BridgeStream Viaducts => content?.Roads;
         public CityStream Flight => (content as PlayWorld)?.City;
+        public ParcelMassStream Masses => (content as PlayWorld)?.Masses;
         Material PlanetMaterial => proxy.GetComponent<Renderer>().sharedMaterial;
 
         void CloseScene()
@@ -303,6 +339,7 @@ namespace FinityDemo
 
         void Survey(PlanetVector target,PlanetVector eye)
         {
+            pendingWheel=0;
             StopWalking();
             SetMovementMode(true);
             AltitudeMeters = eye.Length-PlanetDetail.EarthRadiusMeters;
@@ -586,9 +623,9 @@ namespace FinityDemo
             ReadFrame(out var right, out var up, out var forward);
             Right = right; Up = up; Forward = forward;
             Normal = movementMode ? radial : forward * -1;
-            Atlas?.FollowRelief();
             if (Space == null) Space = new PlanetSpace(Normal, movementMode ? heading : up);
             else Space.Follow(Normal);
+            Atlas?.FollowRelief();
             var world=SphericalRoadNetwork.Instance;
             if(Application.isPlaying && world!=null && proxy!=null && !Mapping)
             {
@@ -596,6 +633,8 @@ namespace FinityDemo
                 content.Follow(PositionMeters,movementMode,Walker!=null);
             }
             var frame = Space.Frame;
+            var reliefKey = (right * -0.58 + up * 0.56 - forward * 0.59).Unit;
+            Shader.SetGlobalVector("_ReliefWorldLightDir", frame.ToLocalDirection(reliefKey));
             transform.SetPositionAndRotation(frame.ToLocal(PositionMeters),
                 Quaternion.LookRotation(frame.ToLocalDirection(forward), frame.ToLocalDirection(up)));
 
@@ -620,6 +659,7 @@ namespace FinityDemo
                 var sunlight=sun.transform.localRotation*Vector3.back;
                 var direction=content?.Illuminate(sunlight) ?? sunlight;
                 Shader.SetGlobalVector("_PlanetLightDirection", direction);
+                Shader.SetGlobalVector("_PlanetWorldLightDirection", Quaternion.Inverse(frame.Rotation) * direction);
                 Shader.SetGlobalColor("_PlanetSunColor", sun.enabled ? sun.color * sun.intensity : Color.black);
             }
             Shader.SetGlobalFloat("_PlanetAmbientLight", 0.08f);

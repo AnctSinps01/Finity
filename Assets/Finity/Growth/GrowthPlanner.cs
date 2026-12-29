@@ -7,8 +7,8 @@ namespace Finity.Growth
     // in the same frame. Only the caller knows where the study will be displayed.
     public sealed class GrowthPlanner
     {
-        const int W=CityPlan.Width, L=CityPlan.Length, Slab=6;
-        const double TargetAspect=5.0;
+        const int W=CityPlan.Width, L=CityPlan.Length, Slab=3;
+        const double TargetAspect=2.5;
         readonly int Strip;
         readonly bool surface;
         double landArea=CityPlan.Area;
@@ -215,7 +215,7 @@ namespace Finity.Growth
             while(depth<p.Depth)
             {
                 double phase=p.Seed*.011+centre*.017+y*.173+stop*2.47;
-                int pitch=(int)((p.Mine ? 180 : 68)*(1+.32*Math.Sin(phase)));
+                int pitch=(int)((p.Mine ? 90 : 38)*(1+.32*Math.Sin(phase)));
                 int bottom=Math.Min(p.Depth,depth+pitch);
                 int height=bottom-depth;
                 double target=district*p.Excavation(.5*(depth+bottom));

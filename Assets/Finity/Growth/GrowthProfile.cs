@@ -10,10 +10,10 @@ namespace Finity.Growth
     {
         // Low, high, retention, street spacing, four footprint shares.
         static readonly int[,] Rules = {
-            {60,90,70,300, 5,40,45,10}, {40,78,72,450, 2,10,38,50},
-            {25,65,55,600, 2, 8,30,60}, {50,85,80,360, 2,13,40,45},
-            {55,90,85,200, 2, 8,35,55}, {30,70,55,500, 3,12,35,50},
-            {15,50,40,800, 2, 8,25,65}, {65,90,85,240, 5,20,45,30}
+            {60,90,70,150, 5,40,45,10}, {40,78,72,225, 2,10,38,50},
+            {25,65,55,300, 2, 8,30,60}, {50,85,80,180, 2,13,40,45},
+            {55,90,85,100, 2, 8,35,55}, {30,70,55,250, 3,12,35,50},
+            {15,50,40,400, 2, 8,25,65}, {65,90,85,120, 5,20,45,30}
         };
         static readonly double[,] Factors = {
             {.5,.8,1.2,1.5}, {1,1,1,1}, {1.5,1.3,.9,.6}, {1.8,1.4,.7,.3}
@@ -54,7 +54,7 @@ namespace Finity.Growth
             if(localPitch<0 || localPitch>800 || localBatch<0 || localBatch>48)
                 throw new ArgumentException("Invalid local standard");
             LocalBatch=localBatch;
-            double intensity=Math.Clamp((height-150)/1500d,0,1);
+            double intensity=Math.Clamp((height-75)/750d,0,1);
             double coverage=0;
             for(int i=0;i<8;i++)
             {

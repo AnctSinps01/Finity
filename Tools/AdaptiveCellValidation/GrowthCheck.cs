@@ -18,20 +18,20 @@ public static class GrowthCheck
     static void Curves()
     {
         var mix=new double[]{6,0,0,2,0,0,0,2};
-        var p=new GrowthProfile(1200,300,123,mix);
-        var deep=new GrowthProfile(1200,3000,123,mix,mine:true);
+        var p=new GrowthProfile(600,150,123,mix);
+        var deep=new GrowthProfile(600,1500,123,mix,mine:true);
         mix[0]=0;
-        Require(p.Levels==4 && Math.Abs(p.Spacing-300)<1e-6,"Activity pitch");
+        Require(p.Levels==4 && Math.Abs(p.Spacing-150)<1e-6,"Activity pitch");
         double[] curve={.8,.75,.7,.65,.6,.5,.4,.3,.2,.1,0};
         for(int i=0;i<curve.Length;i++)
         {
-            int z=150*i;
+            int z=75*i;
             Require(Math.Abs(p.Coverage(z)-curve[i])<1e-6 && p.Coverage(z)==deep.Coverage(z),"Surface pressure changed");
             double sum=0;
             for(int s=0;s<4;s++) sum+=p.Share((Size)s,z);
             Require(Math.Abs(sum-(i==10 ? 0 : 1))<1e-6,"Footprint weights");
         }
-        Require(Math.Abs(p.Excavation(120)-.28)<1e-6 && Math.Abs(deep.Excavation(1250)-.60)<1e-6,"Excavation");
+        Require(Math.Abs(p.Excavation(60)-.28)<1e-6 && Math.Abs(deep.Excavation(625)-.60)<1e-6,"Excavation");
         Require(GrowthPlanner.Build(new GrowthProfile(0,0,0,mix)).Volumes.Count==0,"Bare rock");
         var shaft=GrowthPlanner.Build(new GrowthProfile(0,500,0,mix));
         Require(shaft.Volumes.All(v=>v.Kind==Part.Excavation || v.Kind==Part.Clearance) &&

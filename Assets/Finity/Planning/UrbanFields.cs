@@ -48,7 +48,7 @@ namespace Finity.Planning
     public sealed class UrbanFields
     {
         public const int Width=1024,Height=513;
-        public const double Target=1000;
+        public const double Target=500;
         const double Radius=6371, Step=Math.PI/(Height-1);
         readonly UrbanPoint[] nodes=new UrbanPoint[Width*Height];
         public UrbanPoint this[int i]=>nodes[i];

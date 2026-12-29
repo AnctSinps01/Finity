@@ -92,6 +92,108 @@ namespace FinityDemo
             return count;
         }
 
+        internal delegate void SubdivisionStep(CellId parent, ReadOnlySpan<double> areasKm2, ReadOnlySpan<PlanetVector> unitCenters);
+
+        internal static double SphericalAreaKm2(ReadOnlySpan<PlanetVector> ring, out PlanetVector unitCenter)
+        {
+            PlanetVector sum = default;
+            for (int i = 0; i < ring.Length; i++) sum += ring[i];
+            var centre = sum.Unit;
+            unitCenter = centre;
+            double area = 0;
+            var a = ring[ring.Length - 1].Unit;
+            for (int i = 0; i < ring.Length; i++)
+            {
+                var b = ring[i].Unit;
+                area += 2 * Math.Atan2(Math.Abs(centre.Dot(a.Cross(b))), 1 + centre.Dot(a + b) + a.Dot(b));
+                a = b;
+            }
+            const double km = Radius / 1000.0;
+            return area * km * km;
+        }
+
+        // Walk once from the coarse prefix to target.Level - 1, invoking onStep with the
+        // four exact spherical child areas and unit centroids from startLevel onwards.
+        internal void WalkSubdivisions(CellId target, int startLevel, SubdivisionStep onStep)
+        {
+            int root = (int)target.Ancestor(Prefix).Path;
+            var node = Roots[root];
+            Vector2 low = default;
+            Span<Vector2> a = stackalloc Vector2[Capacity];
+            Span<Vector2> b = stackalloc Vector2[Capacity];
+            Span<Vector4> planes = stackalloc Vector4[6];
+            Span<PlanetVector> world = stackalloc PlanetVector[6];
+            Span<PlanetVector> corners = stackalloc PlanetVector[Capacity];
+            Span<PlanetVector> childCorners = stackalloc PlanetVector[Capacity];
+            Span<PlanetVector> nextCorners = stackalloc PlanetVector[Capacity];
+            Span<double> areas = stackalloc double[4];
+            Span<PlanetVector> centers = stackalloc PlanetVector[4];
+
+            Vertices.AsSpan(root * Capacity, (int)node.count).CopyTo(a);
+            int count = boundaries[Prefix][root].Length;
+            boundaries[Prefix][root].AsSpan().CopyTo(corners);
+            var current = new CellId(Prefix, (ulong)root);
+
+            for (int l = Prefix; l < target.Level; l++)
+            {
+                var polygon = a.Slice(0, (int)node.count);
+                if (!CellSubdivision.Planes(node, polygon, Seed, planes, world))
+                {
+                    if (l >= startLevel)
+                    {
+                        double parentArea = SphericalAreaKm2(corners.Slice(0, count), out var parentCenter);
+                        for (int c = 0; c < 4; c++) { areas[c] = 0.25 * parentArea; centers[c] = parentCenter; }
+                        onStep(current, areas, centers);
+                    }
+                    int branch = (int)(target.Path >> (2 * (target.Level - 1 - l))) & 3;
+                    current = current.Child(branch);
+                    continue;
+                }
+                int r = (int)node.coarse;
+                var fx = Vector(Frames[3 * r]);
+                var fy = Vector(Frames[3 * r + 1]);
+                var fz = Vector(Frames[3 * r + 2]);
+                var d = node.domain;
+                for (int i = 0; i < 6; i++)
+                {
+                    var p = world[i];
+                    double offset = p.Z * d.z - p.X * ((double)d.x + low.x) - p.Y * ((double)d.y + low.y);
+                    world[i] = (fx * p.X + fy * p.Y + fz * offset).Unit;
+                }
+
+                int nextChild = (int)(target.Path >> (2 * (target.Level - 1 - l))) & 3;
+                int savedCount = 0;
+                if (l >= startLevel)
+                {
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int n = Clip(corners.Slice(0, count), world, c, childCorners);
+                        areas[c] = SphericalAreaKm2(childCorners.Slice(0, n), out centers[c]);
+                        if (c == nextChild)
+                        {
+                            childCorners.Slice(0, n).CopyTo(nextCorners);
+                            savedCount = n;
+                        }
+                    }
+                    onStep(current, areas, centers);
+                }
+                else
+                {
+                    savedCount = Clip(corners.Slice(0, count), world, nextChild, nextCorners);
+                }
+
+                if (l + 1 == target.Level) break;
+                nextCorners.Slice(0, savedCount).CopyTo(corners);
+                count = savedCount;
+                if (!CellSubdivision.Child(node, low, polygon, planes, nextChild, b, out var next, out var nextLow))
+                    throw new InvalidOperationException($"Degenerate cell {current.Child(nextChild)}");
+                node = next;
+                low = nextLow;
+                var swap = a; a = b; b = swap;
+                current = current.Child(nextChild);
+            }
+        }
+
         // The public query expands into a caller-owned list. Streaming keeps runs.
         readonly struct Selection
         {

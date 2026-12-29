@@ -40,7 +40,19 @@ public static class PlayModeStartupCheck
         Emit("ENTER_PLAY requested; real Editor play loop, not manual Camera.Render");
         // Allow startup callbacks (especially search indexing) to finish before
         // the first Play domain reload. Keep log/error capture active while waiting.
-        EditorApplication.delayCall += EditorApplication.EnterPlaymode;
+        SessionState.SetBool(Prefix+"pending",true);
+        EditorApplication.delayCall+=EnterWhenReady;
+    }
+    static void EnterWhenReady()
+    {
+        if(!SessionState.GetBool(Prefix+"active",false)) return;
+        if(EditorApplication.isCompiling || EditorApplication.isUpdating)
+        {
+            EditorApplication.delayCall+=EnterWhenReady;
+            return;
+        }
+        SessionState.SetBool(Prefix+"pending",false);
+        EditorApplication.EnterPlaymode();
     }
     static void Emit(string text)
     {
@@ -75,7 +87,9 @@ public static class PlayModeStartupCheck
             if(SessionState.GetBool(Prefix+"failed",false)) { Finish(false); return; }
             if(round>=2) { Finish(true);return; }
             SessionState.SetString(Prefix+"start",DateTime.UtcNow.Ticks.ToString());
-            EditorApplication.delayCall+=()=>EditorApplication.EnterPlaymode();
+            // Search is already initialized. A hidden Editor need not
+            // receive another GUI event, so restart on its next idle update.
+            SessionState.SetBool(Prefix+"pending",true);
         }
     }
     static void Finish(bool success)
@@ -104,7 +118,9 @@ public static class PlayModeStartupCheck
         if(round==0) SessionState.SetString(Prefix+"atlas",sig);
         else if(SessionState.GetString(Prefix+"atlas","")!=sig) throw new Exception("Atlas changed after Play reload");
         Directory.CreateDirectory("AtlasReview");
-        for(int step=0;step<27;step++)
+        double roof=0;
+        FinityDemo.PlanetVector axis=default;
+        for(int step=0;step<34;step++)
         {
             if(step==0) view.SetAltitudeMeters(11100000);
             if(step==1) atlas.Overview();
@@ -138,15 +154,29 @@ public static class PlayModeStartupCheck
                 if(!atlas.Pick(new Vector2(.5f,.5f)) || atlas.Selection.Dot(view.Normal)<.999999)
                     throw new Exception("Centre pick missed relief");
             }
-            if(step==18) { view.SetAltitudeMeters(1250000); atlas.Pick(new Vector2(.59f,.37f)); }
+            if(step==18)
+            {
+                view.SetAltitudeMeters(120000);
+                if(!atlas.InRelief || !atlas.Pick(new Vector2(.59f,.37f)))
+                    throw new Exception("Relief exited prematurely above 12 km or missed off-centre pick");
+            }
             if(step==19)
             {
                 atlas.VisitCity(false);
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 view.FlyCity(atlas.Selection);
                 var city=view.Flight;
-                Emit($"Flying high city. parcels={city.Count} pairs={city.Projects} blocks={city.Buildings} shared decks={city.CrossDecks} bridges={city.Bridges} ms={timer.ElapsedMilliseconds}");
-                if(city.CrossDecks==0 || view.Mapping || !view.MovementMode) throw new Exception("Missing shared city");
+                Emit($"Flying high city. parcels={city.Count} pairs={city.Projects} blocks={city.Buildings} shared decks={city.CrossDecks} bridges={city.Bridges} farVolumes={view.Masses?.VisibleParcels ?? 0} ms={timer.ElapsedMilliseconds}");
+                if(city.CrossDecks==0 || view.Mapping || !view.MovementMode || view.Masses==null || view.Masses.OverlapsAny(city))
+                    throw new Exception("Missing shared city or invalid parcel mass handoff");
+                // Verify continuous climb past 12 km and return into near-field buildings.
+                double homeAlt=view.AltitudeMeters;
+                view.SetAltitudeMeters(42000);
+                if(view.Flight!=null || view.Masses==null || view.Masses.VisibleParcels==0)
+                    throw new Exception("Continuous climb past 12 km failed to hand over to parcel volumes");
+                view.SetAltitudeMeters(homeAlt);
+                if(view.Flight==null || view.Flight.Buildings==0 || view.Masses.OverlapsAny(view.Flight))
+                    throw new Exception("Descent back below 12 km failed to restore real buildings");
             }
             if(step==20)
             {
@@ -194,6 +224,55 @@ public static class PlayModeStartupCheck
                 view.SetAltitudeMeters(4200);
             }
             if(step==26) view.CityOverview();
+            if(step==27)
+            {
+                view.SetAtlas(FinityDemo.AtlasLayer.Zoning);
+                atlas.VisitUse(0);
+                axis=atlas.Selection;
+                view.SetAtlas(FinityDemo.AtlasLayer.Relief);
+                view.FocusAtlas(axis,380000);
+                view.Zoom((float)(Math.Log(380000d/12100)/.18));
+            }
+            if(step==28)
+            {
+                if(!atlas.InRelief || view.Normal.Dot(axis)<.999999999) throw new Exception("Lost orbit target");
+                view.Zoom((float)(Math.Log(12100d/11900)/.18));
+            }
+            if(step==29)
+            {
+                if(view.Mapping || view.Flight==null || view.Masses.TransitionParcels==0 ||
+                    view.Forward.Dot(axis)>-.999999999 || Shader.GetGlobalFloat("_CityDetail")>.01f)
+                    throw new Exception("Detail appeared abruptly or changed heading");
+                roof=view.Flight.SurfaceBelow(axis,view.AltitudeMeters,0);
+                if(roof<1) throw new Exception("No roof at housing pin");
+                view.Zoom(2);
+            }
+            if(step==30)
+            {
+                float factor=Shader.GetGlobalFloat("_CityDetail");
+                if(factor<=0 || factor>=1) throw new Exception("Missing transition");
+                view.Zoom(80);
+            }
+            if(step==31)
+            {
+                if(Math.Abs(view.AltitudeMeters-roof-3)>.02) throw new Exception("Zoom passed through roof");
+                view.SetWalking(true);
+            }
+            if(step==32)
+            {
+                double actual=view.Walker.Feet.Length-FinityDemo.PlanetDetail.EarthRadiusMeters;
+                if(Math.Abs(actual-roof)>.1) throw new Exception("Walking missed zoom roof");
+                Emit($"Wheel descent 380 km to roof {roof:F2} m, feet {actual:F2} m");
+                view.SetWalking(false);
+                view.Zoom(-60);
+            }
+            if(step==33)
+            {
+                if(view.Flight!=null || view.Masses==null) throw new Exception("Zoom out retained near city");
+                view.Zoom(100);
+                if(view.Flight==null || Math.Abs(view.AltitudeMeters-roof-3)>.02)
+                    throw new Exception("Single-step re-entry missed roof");
+            }
             if(step>=13 && step<=16 && (atlas.CityModel==null || atlas.CityModel.Buildings<1))
                 throw new Exception("Missing massing model at selected pin");
             for(int i=0;i<3;i++) yield return null;
@@ -213,6 +292,17 @@ public static class PlayModeStartupCheck
         if(!SessionState.GetBool(Prefix+"active",false))return;
         if(long.TryParse(SessionState.GetString(Prefix+"start","0"),out long start) && (DateTime.UtcNow.Ticks-start)/TimeSpan.TicksPerSecond>150)
         { Emit("TIMEOUT");Finish(false);return; }
+        // A hidden Game view may not repaint on its own. Keep the delayed
+        // startup callbacks and the real player loop advancing in that case.
+        bool pending=SessionState.GetBool(Prefix+"pending",false);
+        if(!Application.isBatchMode && (pending || EditorApplication.isPlaying))
+            EditorApplication.QueuePlayerLoopUpdate();
+        if(pending && SessionState.GetInt(Prefix+"round",0)>0 && !EditorApplication.isPlayingOrWillChangePlaymode &&
+           !EditorApplication.isCompiling && !EditorApplication.isUpdating)
+        {
+            EnterWhenReady();
+            return;
+        }
         if(!EditorApplication.isPlaying || EditorApplication.isPaused)return;
         if(lastFrame==Time.frameCount)return;
         lastFrame=Time.frameCount;

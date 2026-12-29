@@ -49,7 +49,7 @@ namespace Finity.Planning
             Id=id; Seat=seat; Area=area;
             Members=members.AsReadOnly();
             Borders=borders.AsReadOnly();
-            Pitch=240+40*(int)(code%4);
+            Pitch=120+20*(int)(code%4);
             Orientation=(int)((code>>8)%90);
             Batch=((code>>16)%3) switch { 0=>6, 1=>8, _=>12 };
         }

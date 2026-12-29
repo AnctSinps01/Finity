@@ -9,9 +9,22 @@ namespace FinityDemo
         const int MaxPoints = CellSubdivision.Capacity * 2 + 8;
         readonly Vector3[] polygon = new Vector3[MaxPoints], scratch = new Vector3[MaxPoints];
         readonly Vector4[] sides = new Vector4[6];
+        // The chart polygon is immutable until its adaptive slot is reused.
+        // Cache the spherical corners and edge midpoints for orbital cameras.
+        readonly Vector3[][] rings;
+        readonly bool[] ready;
+        float sideX, sideY;
         Vector3 radial, right, up, forward, camera;
         float altitude, limit, horizon, pixelScaleX, pixelScaleY, screenArea;
         bool near;
+
+        public CellProjection(int capacity)
+        {
+            rings = new Vector3[capacity][];
+            ready = new bool[capacity];
+        }
+
+        public void Invalidate(int index) => ready[index] = false;
 
         public void Configure(OrbitPreviewController view, Vector4 projection, float nearClip, float aspectLimit)
         {
@@ -25,6 +38,8 @@ namespace FinityDemo
             near = altitude < Radius*0.01f;
             horizon = 1.05f*Mathf.Sqrt(altitude*(2*Radius+altitude));
             float ty = projection.x, tx = ty*projection.y;
+            sideX = Mathf.Sqrt(1+tx*tx);
+            sideY = Mathf.Sqrt(1+ty*ty);
             pixelScaleX = 0.5f*projection.z/tx;
             pixelScaleY = 0.5f*projection.w/ty;
             screenArea = projection.z*projection.w;
@@ -85,17 +100,31 @@ namespace FinityDemo
                 if (Vector3.Dot(radial,center)+cap < Radius/(Radius+altitude)) return 0;
                 var view = View(center*Radius-camera);
                 float radius = cap*Radius;
-                if (view.z+radius < -sides[0].w ||
-                    Mathf.Abs(view.x) > view.z*sides[1].z+radius*Mathf.Sqrt(1+sides[1].z*sides[1].z) ||
-                    Mathf.Abs(view.y) > view.z*sides[3].z+radius*Mathf.Sqrt(1+sides[3].z*sides[3].z)) return 0;
-                for (int k=0;k<count;k++)
+                float dx = view.z*sides[1].z-Mathf.Abs(view.x);
+                float dy = view.z*sides[3].z-Mathf.Abs(view.y);
+                if (view.z+radius < -sides[0].w || dx < -radius*sideX || dy < -radius*sideY) return 0;
+                int slot = start/PlanetDetail.PolygonCapacity;
+                var ring = rings[slot];
+                if (!ready[slot])
                 {
-                    var p = vertices[start+k];
-                    var mid = (p + vertices[start+(k+1)%count])*0.5f;
-                    polygon[2*k] = View((n+u*(d.x+d.z*p.x)+v*(d.y+d.z*p.y)).normalized*Radius-camera);
-                    polygon[2*k+1] = View((n+u*(d.x+d.z*mid.x)+v*(d.y+d.z*mid.y)).normalized*Radius-camera);
+                    if (ring == null || ring.Length < 2*count)
+                        rings[slot] = ring = new Vector3[Mathf.NextPowerOfTwo(2*count)];
+                    for (int k=0;k<count;k++)
+                    {
+                        var p = vertices[start+k];
+                        var mid = (p + vertices[start+(k+1)%count])*0.5f;
+                        ring[2*k] = (n+u*(d.x+d.z*p.x)+v*(d.y+d.z*p.y)).normalized*Radius;
+                        ring[2*k+1] = (n+u*(d.x+d.z*mid.x)+v*(d.y+d.z*mid.y)).normalized*Radius;
+                    }
+                    ready[slot] = true;
                 }
                 count *= 2;
+                for (int k=0;k<count;k++) polygon[k] = View(ring[k]-camera);
+                // A bounding sphere strictly inside all six planes needs no clipping.
+                float margin = radius+8;
+                if (view.z-margin > -sides[0].w && dx > margin*sideX && dy > margin*sideY &&
+                    Side(sides[5],view) > margin)
+                    return Measure(polygon,count);
             }
             return ProjectedArea(count);
         }
@@ -127,6 +156,11 @@ namespace FinityDemo
                 var swap = src; src = dst; dst = swap;
             }
 
+            return Measure(src,count);
+        }
+
+        float Measure(Vector3[] src, int count)
+        {
             double area = 0;
             float minX=float.MaxValue, minY=float.MaxValue, maxX=float.MinValue, maxY=float.MinValue;
             var last = src[count-1];

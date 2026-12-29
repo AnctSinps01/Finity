@@ -21,6 +21,12 @@ namespace FinityDemo
         AtlasLayer beforeBorders;
         bool beforeRails,legacy=true,comparing;
         Territory leftTown,rightTown;
+        static int FirstSharedHeight(int a,int b)
+        {
+            int product=a*b;
+            while(b!=0) (a,b)=(b,a%b);
+            return product/a;
+        }
         bool reportedFailure;
         static string Code(Division tier,Territory unit) => $"{Prefixes[(int)tier]}{unit.Id+1:0000}";
 
@@ -80,13 +86,12 @@ namespace FinityDemo
             double best=0;
             foreach(var a in towns)
             {
-                if(a.Pitch!=240) continue;
                 var union=plan.At(a.Seat,Division.Union);
                 foreach(var edge in a.Borders)
                 {
                     var b=towns[edge.Other(a.Id)];
-                    if(b.Pitch!=320 || plan.At(b.Seat,Division.Union)!=union) continue;
-                    double score=edge.Length*Math.Min(a.Area,b.Area)/union.Area*(edge.Rail ? 2 : 1);
+                    if(b.Pitch<=a.Pitch || plan.At(b.Seat,Division.Union)!=union) continue;
+                    double score=edge.Length*Math.Min(a.Area,b.Area)/union.Area*(edge.Rail ? 2 : 1)*(b.Pitch-a.Pitch);
                     if(score<=best) continue;
                     leftTown=a; rightTown=b;
                     best=score;
@@ -180,8 +185,8 @@ namespace FinityDemo
             if(Button(14,489,248,"Case study    /    Two towns, one union")) FindMerger();
             if(comparing)
             {
-                Text(14,526,$"{Code(Division.Town,leftTown)}   240 m     +     {Code(Division.Town,rightTown)}   320 m",amber,12,true);
-                Text(14,551,"First shared pitch at 960 m from datum.",ink,11);
+                Text(14,526,$"{Code(Division.Town,leftTown)}   {leftTown.Pitch} m     +     {Code(Division.Town,rightTown)}   {rightTown.Pitch} m",amber,12,true);
+                Text(14,551,$"First shared level at {FirstSharedHeight(leftTown.Pitch,rightTown.Pitch)} m from datum.",ink,11);
                 Text(14,572,"Planning example. No deck placed.",muted,11);
                 if(Button(14,598,122,"I     Towns",tier==0)) OpenBorders(Division.Town);
                 if(Button(140,598,122,"II     Union",tier==1)) OpenBorders(Division.Union);

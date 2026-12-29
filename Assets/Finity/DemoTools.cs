@@ -238,7 +238,7 @@ namespace FinityDemo
             if(!showDemos)
             {
                 GUILayout.Space(9);
-                if(Flight!=null) FlightTools();
+                if(Flight!=null || Masses!=null) FlightTools();
                 GUILayout.Label(Walker==null ? "WASD move     Q / E down / up     Wheel height     Shift fast     Ctrl slow" :
                     "WASD walk     Mouse to look around     Fly here to leave the surface");
                 GUILayout.Label("Esc release mouse     H hide hints     M resume");

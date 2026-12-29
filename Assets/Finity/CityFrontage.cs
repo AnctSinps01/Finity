@@ -67,7 +67,7 @@ namespace FinityDemo
             cells.QueryRadius(Frame.Origin,1100,ids,Level);
             foreach(var id in ids)
             {
-                if(id.Ancestor(AdministrativeSurvey.Level)!=Grid.Land) continue;
+                if(id.Ancestor(CityGrid.Level)!=Grid.Land) continue;
                 var ring=cells.GetCell(id).Vertices;
                 var a=Grid.Project(ring[ring.Length-1]);
                 foreach(var point in ring)
@@ -126,7 +126,7 @@ namespace FinityDemo
                 }
                 else Place(left,end,y);
             }
-            Profile=cities.Profile(world.Cells,sample,salt);
+            Profile=cities.ParcelProfile(world.Cells,sample,salt);
             if(rows.Count==0 || (Profile.Height<1 && Profile.Depth<12)) return;
             Parts=GrowthPlanner.BuildSurface(Profile,width,rows,out Excavations);
             FindEdges(world.Cells,cx,cy);

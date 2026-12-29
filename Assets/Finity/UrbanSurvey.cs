@@ -11,17 +11,19 @@ namespace FinityDemo
     {
         public readonly UrbanFields Fields;
         public readonly AdministrativePlan Administration;
+        public readonly ParcelHeights Parcels;
         readonly ResourceSurvey world;
         readonly PlanetVector[] examples=new PlanetVector[8];
         public PlanetVector Example(int role)=>examples[role];
 
-        internal UrbanSurvey(ResourceSurvey world,AdministrativePlan plan,Land[] land,List<Frontier> edges)
+        internal UrbanSurvey(ResourceSurvey world,AdministrativePlan plan,Land[] land,List<Frontier> edges,PlanetVector[][] polygons)
         {
             this.world=world;
             Administration=plan;
             if(ResourceSurvey.Width!=UrbanFields.Width || ResourceSurvey.Height!=UrbanFields.Height)
                 throw new InvalidOperationException("Incompatible survey dimensions");
             Fields=new UrbanFields(plan,land,edges,Read);
+            Parcels=new ParcelHeights(this,polygons,land);
             var best=new float[examples.Length];
             for(int i=0;i<UrbanFields.Width*UrbanFields.Height;i++)
             {
@@ -49,6 +51,11 @@ namespace FinityDemo
             return Fields.Sample(Math.Atan2(n.Z,n.X),Math.Atan2(n.Y,Math.Sqrt(n.X*n.X+n.Z*n.Z)));
         }
 
+        internal (int Region,Vector4 Geology,Vector4 Primary,Vector4 Secondary,Vector4 Change) RawAt(PlanetVector position)
+            => world.Query(position);
+
+        public ParcelMass Parcel(PlanetCells cells,CellId id)=>Parcels.Get(cells,id);
+
         public static PlanetVector Location(int i)
         {
             double lat=(i/UrbanFields.Width/(double)(UrbanFields.Height-1)-.5)*Math.PI;
@@ -57,6 +64,12 @@ namespace FinityDemo
         }
 
         public GrowthProfile Profile(PlanetCells cells,PlanetVector position,int salt)
+            => BuildProfile(cells,position,salt,false);
+
+        public GrowthProfile ParcelProfile(PlanetCells cells,PlanetVector position,int salt)
+            => BuildProfile(cells,position,salt,true);
+
+        GrowthProfile BuildProfile(PlanetCells cells,PlanetVector position,int salt,bool hierarchical)
         {
             var n=position.Unit;
             var q=Query(n);
@@ -66,7 +79,8 @@ namespace FinityDemo
             double[] weights=new double[8];
             for(int j=0;j<8;j++) weights[j]=q.Weight(j);
             int seed=unchecked(world.Seed^(int)address.Path*486187739^salt);
-            return new GrowthProfile((int)Math.Round(q.Height),(int)Math.Round(q.Depth),seed,weights,
+            double height=hierarchical ? Parcels.Get(cells,address).Height : q.Height;
+            return new GrowthProfile((int)Math.Round(height),(int)Math.Round(q.Depth),seed,weights,
                 q.Depth>900 && q.Role==1,reading.Change.x*2-1,q.Profile.W,town.Pitch,town.Batch);
         }
 
@@ -74,7 +88,7 @@ namespace FinityDemo
         {
             var n=position.Unit;
             var profile=Profile(cells,n,0);
-            var address=cells.GetCellId(n,5);
+            var address=cells.GetCellId(n,CityGrid.Level);
             // A tangent study centred on the pin. Project real trunk crossings
             // onto its long axis. Model each as an orthogonal reservation.
             var reserves=new List<(Part,Box)>();

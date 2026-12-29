@@ -37,7 +37,7 @@ public static class UrbanCheck
             if(q.Total==0) bare++;
         }
         Debug.Log($"[Urban] H={grid.MeanHeight:F2} D={grid.MeanDepth:F2} sampled H={h:F2} D={d:F2} bare={bare} low={low:F1} high={high:F1} deep={deep:F1} mix={string.Join(",",count)}");
-        Check(Math.Abs(grid.MeanHeight+grid.MeanDepth-1000)<.001 && Math.Abs(h+d-1000)<4,"Thickness budget");
+        Check(Math.Abs(grid.MeanHeight+grid.MeanDepth-500)<.001 && Math.Abs(h+d-500)<2,"Thickness budget");
         Check(count.All(v=>v>100) && high>2200 && deep>1000,"Insufficient variation");
         for(int j=-90;j<=90;j++)
         {
@@ -149,16 +149,35 @@ public static class UrbanCheck
         Check(ReferenceEquals(model,atlas.CityModel),"Section regenerated model");
         atlas.Show(AtlasLayer.Relief);
         view.SetAltitudeMeters(8900000);
-        camera.Render();
+        for(int f=0;f<3;f++) camera.Render();
         Capture(rt,"globe");
         Check(tex.GetPixel(w/2,h/2).g>.03f,"Missing relief");
+        // Bedrock alone would also pass the brightness check. Exercise the
+        // sector buffer, its packed role and the actual rendered cap coverage.
+        var concrete=tex.GetPixels32();
+        Call(atlas,"ToggleModelUses");
+        camera.Render();
+        Capture(rt,"globe-use");
+        var tinted=tex.GetPixels32();
+        int changed=0;
+        for(int i=0;i<tinted.Length;i++)
+            if(Math.Abs(concrete[i].r-tinted[i].r)+Math.Abs(concrete[i].g-tinted[i].g)+Math.Abs(concrete[i].b-tinted[i].b)>20)
+                changed++;
+        Check(changed>w*h/40,"Missing orbital parcel geometry or use tint");
+        Call(atlas,"ToggleModelUses");
         Check(atlas.Pick(new Vector2(.5f,.5f)) && atlas.Selection.Dot(view.Normal)>.99999999,"Wrong relief pick");
         Check(!atlas.Pick(Vector2.zero),"Picked space");
         Check(atlas.Pick(new Vector2(.56f,.62f)),"Missed surface");
+        view.SetAltitudeMeters(380000);
+        for(int f=0;f<3;f++) camera.Render();
+        Capture(rt,"parcels-380km");
+        view.SetAltitudeMeters(32000);
+        for(int f=0;f<3;f++) camera.Render();
+        Capture(rt,"parcels-32km");
         atlas.OpenModel();
         Check(atlas.CityModel.Plan.Profile.Height==Math.Round(city.Query(atlas.Selection).Height),"Wrong model after picking");
         view.SetAtlas(AtlasLayer.Off);
-        Check(camera.GetCommandBuffers(UnityEngine.Rendering.CameraEvent.AfterForwardOpaque).All(c=>c.name!="Cities / global relief"),"Leaked globe");
+        Check(GameObject.Find("Parcel Massing")==null,"Leaked globe");
         camera.targetTexture=null;
         rt.Release();
         UnityEngine.Object.DestroyImmediate(tex);
@@ -167,15 +186,15 @@ public static class UrbanCheck
 
     static void CheckAlignment(SphericalRoadNetwork world,UrbanSurvey cities)
     {
-        // Walk a 10 km by 1.6 km sample in the residential town. Recover
-        // every tile via actual fine parcel membership, then measure the
-        // rendered ground and roof directions in the same town chart.
+        // Cross district boundaries. Each L9 district has its own chart,
+        // shared by all its L11 subscribers, including at polar latitudes.
         var cells=world.Cells;
-        var land=cells.GetCell(cities.Example(0),AdministrativeSurvey.Level);
+        var land=cells.GetCell(cities.Example(0),CityGrid.Level);
         var grid=new CityGrid(cells,cities,land.Id);
         var mid=grid.Project(land.Center);
         var parcels=new System.Collections.Generic.HashSet<CellId>();
         var visited=new System.Collections.Generic.HashSet<ulong>();
+        var axes=new System.Collections.Generic.Dictionary<CellId,CityGrid>();
         int buildings=0;
         for(int i=-5000;i<=5000;i+=250)
         for(int j=-800;j<=800;j+=400)
@@ -184,7 +203,11 @@ public static class UrbanCheck
             var p=grid.Chart.Origin+grid.Chart.Right*x+grid.Chart.Forward*y;
             var cell=cells.GetCell(p,CityFrontage.Level);
             parcels.Add(cell.Id);
-            var local=new CityGrid(cells,cities,cell.Id.Ancestor(AdministrativeSurvey.Level));
+            var district=cell.Id.Ancestor(CityGrid.Level);
+            var local=new CityGrid(cells,cities,district);
+            if(!axes.TryGetValue(district,out var reference))
+                axes.Add(district,reference=new CityGrid(cells,cities,cell.Id));
+            (x,y)=reference.Project(p);
             int col=(int)Math.Floor(x/CityGrid.Width),band=(int)Math.Floor(y/CityGrid.Length);
             Check(local.Tiles(cell).Contains((col,band)),"Fine parcel lost its street");
             if(!visited.Add(CityFrontage.TileKey(local.Land,col,band))) continue;
@@ -193,8 +216,8 @@ public static class UrbanCheck
             {
                 if(v.Kind!=Part.Building) continue;
                 var b=v.Bounds;
-                var a=grid.Project(plan.Point(b.X,b.Y,b.Z));
-                var c=grid.Project(plan.Point(b.Right,b.Back,b.Top));
+                var a=reference.Project(plan.Point(b.X,b.Y,b.Z));
+                var c=reference.Project(plan.Point(b.Right,b.Back,b.Top));
                 Check(Math.Abs(a.x-((col+.5)*CityGrid.Width+b.X))<.001 &&
                     Math.Abs(a.y-((band+.5)*CityGrid.Length+b.Y))<.001 &&
                     Math.Abs(c.x-a.x-(b.Right-b.X))<.001 && Math.Abs(c.y-a.y-(b.Back-b.Y))<.001,
@@ -202,7 +225,7 @@ public static class UrbanCheck
                 buildings++;
             }
         }
-        Check(parcels.Count>2 && buildings>0,"Missing alignment sample");
+        Check(parcels.Count>2 && buildings>0 && axes.Count>1,"Missing alignment sample");
         Debug.Log($"[Urban] aligned 10 x 1.6 km parcels={parcels.Count} tiles={visited.Count} buildings in tiles={buildings}");
     }
 
@@ -222,7 +245,7 @@ public static class UrbanCheck
             double closest=double.PositiveInfinity,road=closest;
             int nearby=0,clear=0;
             var cell=world.Cells.GetCellId(n,CityFrontage.Level);
-            var grid=new CityGrid(world.Cells,city,cell.Ancestor(AdministrativeSurvey.Level));
+            var grid=new CityGrid(world.Cells,city,cell.Ancestor(CityGrid.Level));
             var centre=grid.Project(eye);
             var direct=new CityFrontage(world,city,grid,(int)Math.Floor(centre.x/CityGrid.Width),
                 (int)Math.Floor(centre.y/CityGrid.Length));
@@ -331,7 +354,7 @@ public static class UrbanCheck
                 double y=(b.Y+b.Back)*.5;
                 var a=world.Cells.GetCellId(p.Point(b.X+.1,y),CityFrontage.Level);
                 var c=world.Cells.GetCellId(p.Point(b.Right-.1,y),CityFrontage.Level);
-                Check(a!=c && a.Ancestor(5)==grid.Land && c.Ancestor(5)==grid.Land,"Wrong cross-boundary footprint");
+                Check(a!=c && a.Ancestor(CityGrid.Level)==grid.Land && c.Ancestor(CityGrid.Level)==grid.Land,"Wrong cross-boundary footprint");
                 foreach(var parcel in new[]{a,c})
                     Check(grid.Tiles(world.Cells.GetCell(parcel)).Contains((p.Column,p.Band)),"Missing parcel subscription");
                 Check(!p.Parts.Any(t=>t.Id!=v.Id && t.Bounds.Intersects(b)),"Overlapping project solids");
@@ -360,6 +383,122 @@ public static class UrbanCheck
         Check(stream.Projects==0 && stream.Count==0 && stream.Buildings==0,"Leaked city residents");
     }
 
+    static void CheckParcelHierarchy(SphericalRoadNetwork world,UrbanSurvey cities,OrbitPreviewController view,Camera camera)
+    {
+        var cells=world.Cells;
+        var parcels=cities.Parcels;
+        const double RKm=PlanetDetail.EarthRadiusMeters/1000.0;
+        double sphereArea=4*Math.PI*RKm*RKm;
+        Check(Math.Abs(parcels.TotalAreaKm2-sphereArea)/sphereArea<1e-6,"Spherical area mismatch");
+        Check(Math.Abs(parcels.MeanHeight-cities.Fields.MeanHeight)<1e-5,"Planetary parcel mean height drifted");
+
+        // Exhaustively verify L1 -> L2 -> L3 -> L4 -> L5 parent-child area-weighted conservation.
+        int counts=256;
+        double l1Weighted=0,l1Area=0;
+        for(int level=1;level<AdministrativeSurvey.Level;level++)
+        {
+            for(int p=0;p<counts;p++)
+            {
+                var pid=new CellId(level,(ulong)p);
+                var parent=cities.Parcel(cells,pid);
+                if(level==1) { l1Area+=parent.AreaKm2; l1Weighted+=parent.AreaKm2*parent.Height; }
+                double aSum=0,ahSum=0;
+                for(int c=0;c<4;c++)
+                {
+                    var child=cities.Parcel(cells,pid.Child(c));
+                    Check(child.AreaKm2>0 && child.Height>=0,"Invalid prefix child mass");
+                    aSum+=child.AreaKm2;
+                    ahSum+=child.AreaKm2*child.Height;
+                }
+                Check(Math.Abs(aSum-parent.AreaKm2)<1e-6,$"Area drift at {pid}");
+                Check(Math.Abs(ahSum/aSum-parent.Height)<1e-7,$"Height conservation broken at {pid}");
+            }
+            counts*=4;
+        }
+        Check(Math.Abs(l1Weighted/l1Area-cities.Fields.MeanHeight)<1e-5,"L1 aggregate mean mismatch");
+
+        // Verify top-down L5 -> L12 multi-scale refinement conservation, variation and determinism.
+        var probes=new System.Collections.Generic.List<PlanetVector>
+        {
+            UrbanSurvey.Location(cities.Fields.HighPoint),
+            UrbanSurvey.Location(cities.Fields.DeepPoint)
+        };
+        for(int r=0;r<8;r++) probes.Add(cities.Example(r));
+        int refinedChecks=0,variedSteps=0;
+        foreach(var dir in probes)
+        {
+            for(int level=5;level<=11;level++)
+            {
+                var pid=cells.GetCellId(dir,level);
+                var parent=cities.Parcel(cells,pid);
+                double aSum=0,ahSum=0,lo=double.PositiveInfinity,hi=double.NegativeInfinity;
+                for(int c=0;c<4;c++)
+                {
+                    var cid=pid.Child(c);
+                    var child=cities.Parcel(cells,cid);
+                    Check(child.AreaKm2>0 && child.Height>=0,$"Invalid refined child {cid}");
+                    aSum+=child.AreaKm2;
+                    ahSum+=child.AreaKm2*child.Height;
+                    lo=Math.Min(lo,child.Height);
+                    hi=Math.Max(hi,child.Height);
+                    refinedChecks++;
+                }
+                Check(Math.Abs(aSum-parent.AreaKm2)<1e-6,$"Refined area drift at {pid}");
+                Check(Math.Abs(ahSum/aSum-parent.Height)<1e-7,$"Refined height conservation broken at {pid}");
+                if(parent.Height>100 && hi-lo>5) variedSteps++;
+            }
+            // Determinism check on L11 leaf.
+            var leaf=cells.GetCellId(dir,11);
+            var first=cities.Parcel(cells,leaf);
+            var second=cities.Parcel(cells,leaf);
+            Check(first.Height==second.Height && first.AreaKm2==second.AreaKm2 && first.Role==second.Role,"Non-deterministic parcel height");
+        }
+        Check(variedSteps>20,"Multi-scale refinement produced no local height differentiation");
+        Debug.Log($"[Urban] parcel hierarchy conserved L1..L12: meanH={parcels.MeanHeight:F2}m refinedChildren={refinedChecks} variedSplits={variedSteps}");
+
+        // Verify adaptive frustum progression across altitudes and clean near-field CityStream handoff.
+        var high=UrbanSurvey.Location(cities.Fields.HighPoint);
+        view.FocusAtlas(high,8900000);
+        using var masses=new ParcelMassStream(world,cities,view.Space);
+        masses.EnsureSynced(camera);
+        int orbitMaxL=masses.MaxVisibleLevel,orbitParcels=masses.VisibleParcels;
+        Check(orbitParcels>100 && orbitMaxL>=4 && orbitMaxL<=ParcelMassStream.MaxRenderLevel,"Unexpected orbital frustum cut");
+
+        // Traverse several root charts and revisit a previously released cut.
+        // Picking must follow the same curved cap after buffer and slot reuse.
+        var east=new PlanetFrame(high,new PlanetVector(0,1,0)).Right;
+        for(int i=0;i<9;i++)
+        {
+            var target=(high+east*(.18*Math.Min(i,8-i))).Unit;
+            view.FocusAtlas(target, i%2==0 ? 380000 : 8900000);
+            masses.EnsureSynced(camera);
+            Check(masses.TriangleCount>masses.VisibleParcels*2,"Empty orbital draw range");
+            Check(masses.Hit(camera,view.PositionMeters,view.Forward,out var hit) &&
+                hit.Unit.Dot(target)>.999999999,"Orbit pick drift after moving");
+        }
+
+        view.FocusAtlas(high,45000);
+        masses.EnsureSynced(camera);
+        int approachMaxL=masses.MaxVisibleLevel;
+        Check(masses.Hit(camera,view.PositionMeters,view.Forward,out var roof) &&
+            Math.Abs(roof.Length-PlanetDetail.EarthRadiusMeters-masses.VisibleHeightAt(high))<3,
+            "Picking missed the rendered high-city cap");
+        Check(masses.VisibleParcels>50 && approachMaxL>orbitMaxL && approachMaxL<=ParcelMassStream.MaxRenderLevel,
+            $"Frustum LOD did not refine on zoom ({orbitMaxL} -> {approachMaxL})");
+
+        // Now stream real near-field CityStream buildings underneath and verify zero L11 overlap.
+        view.FlyCity(high);
+        using var stream=new CityStream(world,cities,view.Space);
+        stream.Follow(view.PositionMeters);
+        masses.Follow(stream,true);
+        masses.EnsureSynced(camera);
+        Check(stream.Count>0 && stream.Buildings>0,"Missing near-field city");
+        Check(masses.VisibleParcels>0,"Mid/far-field parcel frustums disappeared during flight");
+        Check(!masses.OverlapsAny(stream),"Parcel frustum overlapped a loaded CityStream L11 parcel");
+        Debug.Log($"[Urban] frustum handoff OK: orbitMaxL={orbitMaxL} approachMaxL={approachMaxL} flightMasses={masses.VisibleParcels} nearParcels={stream.Count}");
+        view.SetMovementMode(false);
+    }
+
     public static void Run()
     {
         try
@@ -374,6 +513,7 @@ public static class UrbanCheck
             var world=GameObject.Find("Finity Orbit Preview").GetComponent<SphericalRoadNetwork>();
             Drain((IEnumerator)Call(world,"Start"));
             var city=world.Administration.GetAwaiter().GetResult().Cities;
+            CheckParcelHierarchy(world,city,view,camera);
             CheckLocalCoverage(world,city);
             Audit(city,world);
             RenderCheck(city,view,camera);

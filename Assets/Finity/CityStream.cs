@@ -11,6 +11,7 @@ namespace FinityDemo
     public sealed class CityStream : IDisposable
     {
         public const double Reach=4400;
+        public const double LoadAltitude=12000;
         readonly SphericalRoadNetwork world;
         readonly UrbanSurvey cities;
         readonly PlanetSpace space;
@@ -29,8 +30,27 @@ namespace FinityDemo
         public int CrossBridges { get; private set; }
         public int CrossDecks { get; private set; }
         public int Loads { get; private set; }
+        public uint Revision { get; private set; }
         public int Count=>parcels.Count;
         public int Projects=>shared.Count;
+        public bool HasParcel(CellId id)=>parcels.ContainsKey(id);
+        internal IEnumerable<CellId> ResidentParcels=>parcels.Keys;
+        readonly HashSet<CellId> ancestorSet=new HashSet<CellId>();
+        uint ancestorRevision=uint.MaxValue;
+        internal bool Overlaps(CellId id)
+        {
+            if(id.Level==CityFrontage.Level) return parcels.ContainsKey(id);
+            if(id.Level>CityFrontage.Level) return parcels.ContainsKey(id.Ancestor(CityFrontage.Level));
+            if(ancestorRevision!=Revision)
+            {
+                ancestorSet.Clear();
+                foreach(var leaf in parcels.Keys)
+                    for(int l=1;l<CityFrontage.Level;l++)
+                        ancestorSet.Add(leaf.Ancestor(l));
+                ancestorRevision=Revision;
+            }
+            return ancestorSet.Contains(id);
+        }
         public int Subscribers(ulong key)=>shared.TryGetValue(key,out var c) ? c.Users : 0;
         public CityFrontage Get(ulong key)=>shared.TryGetValue(key,out var c) ? c.Plan : null;
         public IEnumerable<CityFrontage> Active
@@ -66,9 +86,10 @@ namespace FinityDemo
 
         void Load(CellId id)
         {
-            var grid=new CityGrid(world.Cells,cities,id.Ancestor(AdministrativeSurvey.Level));
+            var grid=new CityGrid(world.Cells,cities,id.Ancestor(CityGrid.Level));
             var keys=new List<ulong>();
             parcels.Add(id,keys);
+            Revision++;
             var cell=world.Cells.GetCell(id);
             foreach(var tile in grid.Tiles(cell))
             {
@@ -142,6 +163,7 @@ namespace FinityDemo
                 dirty=true;
             }
             parcels.Remove(id);
+            Revision++;
         }
 
         // Only cook collision geometry beside a pedestrian or a landing.
@@ -169,6 +191,30 @@ namespace FinityDemo
                 }
                 if(c.RockCollider!=null) c.RockCollider.enabled=near;
             }
+        }
+
+        // A radial ray has constant chart coordinates at every elevation.
+        // Test only the tile beneath the camera. No need to cook colliders
+        // for thousands of buildings just to find a roof while descending.
+        public double SurfaceBelow(PlanetVector radial,double altitude,double floor)
+        {
+            const double r=PlanetDetail.EarthRadiusMeters;
+            foreach(var chunk in shared.Values)
+            {
+                var plan=chunk.Plan;
+                if((plan.Frame.Up-radial).LengthSquared>4e-8) continue;
+                var (x,y)=plan.Coordinates(radial);
+                if(Math.Abs(x)>CityGrid.Width*.5 || Math.Abs(y)>CityGrid.Length*.5) continue;
+                double up=radial.Dot(plan.Frame.Up);
+                foreach(var v in plan.Parts)
+                {
+                    var b=v.Bounds;
+                    if(v.Kind==Part.Clearance || x<b.X || x>=b.Right || y<b.Y || y>=b.Back) continue;
+                    double top=(r+b.Top)/up-r;
+                    if(top<=altitude && top>floor) floor=top;
+                }
+            }
+            return floor;
         }
 
         // Return the connected air interval containing the eye. A roofed room
