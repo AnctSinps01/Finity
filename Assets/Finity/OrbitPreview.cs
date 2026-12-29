@@ -43,7 +43,9 @@ namespace FinityDemo
             sky.transform.SetParent(root.transform, false);
             var sunObject = new GameObject("Preview Sun");
             sunObject.transform.SetParent(sky.transform, false);
-            sunObject.transform.rotation = Quaternion.Euler(35f, -30f, 0f);
+            // Start the residential landing in daylight. This is a single
+            // planet-fixed sun, independent of later travel or camera motion.
+            sunObject.transform.rotation = Quaternion.Euler(-35f, 150f, 0f);
             var sun = sunObject.AddComponent<Light>();
             sun.type = LightType.Directional;
             sun.intensity = 1.2f;
@@ -100,6 +102,7 @@ namespace FinityDemo
         Camera viewCamera;
         Transform proxy;
         Light sun;
+        PlanetAtmosphere atmosphere;
         PlanetVector lightFrameOrigin;
 
         void Awake()
@@ -626,15 +629,25 @@ namespace FinityDemo
             if (Space == null) Space = new PlanetSpace(Normal, movementMode ? heading : up);
             else Space.Follow(Normal);
             Atlas?.FollowRelief();
+            var frame = Space.Frame;
+            // Set the local sun before the city renders its shadow map.
+            if(sun!=null)
+            {
+                if ((frame.Origin-lightFrameOrigin).LengthSquared!=0)
+                {
+                    sun.transform.parent.rotation=Quaternion.Inverse(frame.Rotation);
+                    lightFrameOrigin=frame.Origin;
+                }
+                atmosphere ??= new PlanetAtmosphere();
+                atmosphere.Bind(-sun.transform.forward,sun.enabled ? sun.color*sun.intensity : Color.black,
+                    !InTest && (!Mapping || Atlas.InRelief));
+            }
             var world=SphericalRoadNetwork.Instance;
             if(Application.isPlaying && world!=null && proxy!=null && !Mapping)
             {
                 content ??= new PlayWorld(world,Space,PlanetMaterial);
                 content.Follow(PositionMeters,movementMode,Walker!=null);
             }
-            var frame = Space.Frame;
-            var reliefKey = (right * -0.58 + up * 0.56 - forward * 0.59).Unit;
-            Shader.SetGlobalVector("_ReliefWorldLightDir", frame.ToLocalDirection(reliefKey));
             transform.SetPositionAndRotation(frame.ToLocal(PositionMeters),
                 Quaternion.LookRotation(frame.ToLocalDirection(forward), frame.ToLocalDirection(up)));
 
@@ -650,23 +663,29 @@ namespace FinityDemo
 
             if (sun != null)
             {
-                // The sun's local rotation stays in planetary axes when the tangent frame changes.
-                if ((frame.Origin - lightFrameOrigin).LengthSquared != 0)
-                {
-                    sun.transform.parent.rotation = Quaternion.Inverse(frame.Rotation);
-                    lightFrameOrigin = frame.Origin;
-                }
                 var sunlight=sun.transform.localRotation*Vector3.back;
                 var direction=content?.Illuminate(sunlight) ?? sunlight;
                 Shader.SetGlobalVector("_PlanetLightDirection", direction);
-                Shader.SetGlobalVector("_PlanetWorldLightDirection", Quaternion.Inverse(frame.Rotation) * direction);
                 Shader.SetGlobalColor("_PlanetSunColor", sun.enabled ? sun.color * sun.intensity : Color.black);
             }
             Shader.SetGlobalFloat("_PlanetAmbientLight", 0.08f);
         }
 
+        void OnRenderImage(RenderTexture source,RenderTexture target)
+        {
+            // Validation passes encode cell IDs or coverage in colour.
+            var planet=proxy!=null ? PlanetMaterial : null;
+            if(atmosphere==null || planet==null || !planet.HasProperty("_AuditFarView") ||
+                planet.GetInt("_AuditFarView")!=0 ||
+                planet.GetInt("_AuditCellContainment")!=0 || planet.GetInt("_AuditTransport")!=0)
+                Graphics.Blit(source,target);
+            else atmosphere.Composite(source,target);
+        }
+
         void OnDisable()
         {
+            atmosphere?.Dispose();
+            atmosphere=null;
             Atlas?.Dispose();
             Atlas=null;
             CloseScene();

@@ -296,6 +296,10 @@ public static class AdaptiveValidation
             orbit.SetAltitudeMeters(63710);Set(controller,"orbitRotation",Quaternion.Euler(20f,-55f,0));Call(controller,"UpdateCamera");Settle(camera,cache);
             Snapshot stable=Inspect(cache,"stable-before",threshold);camera.Render();Snapshot repeated=Inspect(cache,"stable-repeat",threshold);
             Require(repeated.counters[3]==0 && stable.hash==repeated.hash,"Same viewpoint changed settled cache or split new cells");
+            // Use the diagnostic lighting set above so the physical night
+            // side cannot be mistaken for a missing surface. Magenta still
+            // identifies a fragment outside its selected leaf.
+            material.SetInt("_AuditCellContainment",1);
             cache.Frozen=true;
             Timed(camera,texture,output);Color32[] cached=texture.GetPixels32();
             int lit=0;
@@ -305,6 +309,7 @@ public static class AdaptiveValidation
                 if(p.r>60 && p.g>60 && p.b>60) lit++;
             }
             Require(lit>cached.Length*0.9,"Missing planetary surface");
+            material.SetInt("_AuditCellContainment",0);
             Snapshot frozen=Inspect(cache,"frozen-after-render",threshold);Require(frozen.hash==repeated.hash,"Frozen tree mutated during layered render");
             cache.Frozen=false;cache.TargetCells=10000000;
             orbit.SetAltitudeMeters(11467800);camera.Render();camera.Render();

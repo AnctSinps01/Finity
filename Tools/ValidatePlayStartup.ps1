@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Path (Join-Path $destination 'Assets/Editor') -For
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/PlayModeStartupCheck.cs') (Join-Path $destination 'Assets/Editor/PlayModeStartupCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/WalkingCheck.cs') (Join-Path $destination 'Assets/Editor/WalkingCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/BridgeWalkCheck.cs') (Join-Path $destination 'Assets/Editor/BridgeWalkCheck.cs')
+Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/AtmosphereCheck.cs') (Join-Path $destination 'Assets/Editor/AtmosphereCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/TransferWalkCheck.cs') (Join-Path $destination 'Assets/Editor/TransferWalkCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/DistrictWalkCheck.cs') (Join-Path $destination 'Assets/Editor/DistrictWalkCheck.cs')
 Copy-Item (Join-Path $PSScriptRoot 'AdaptiveCellValidation/UndergroundCheck.cs') (Join-Path $destination 'Assets/Editor/UndergroundCheck.cs')

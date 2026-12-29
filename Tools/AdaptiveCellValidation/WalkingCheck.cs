@@ -23,11 +23,12 @@ internal sealed class WalkingCheck
     double maxHeight, maxStepError, maxJump;
     CellId previous;
 
-    // The terrain test needs an uninterrupted crossing. The old route now
-    // runs into a city wall. Find an undeveloped stretch of a real root edge.
+    // The ground-only regression needs 1.6 km free of building colliders.
+    // Use the isolated rail scene and choose an actual root edge away from
+    // viaducts. DistrictWalkCheck separately exercises the live city.
     PlanetFrame BareCrossing(int round)
     {
-        var cities=SphericalRoadNetwork.Instance.Administration.Result.Cities;
+        var arcs=SphericalRoadNetwork.Instance.Bridges.Arcs;
         for(int i=0;i<256;i++)
         {
             var root=cells.GetCell(new CellId(1,(ulong)((i+round*127)%256)));
@@ -36,16 +37,11 @@ internal sealed class WalkingCheck
             {
                 var a=ring[j];
                 var b=ring[(j+1)%ring.Length];
-                for(int k=1;k<32;k++)
-                {
-                    var frame=new PlanetFrame(a*(32-k)+b*k,a.Cross(b-a));
-                    if(cities.Query(frame.Up).Height>.01) continue;
-                    bool clear=true;
-                    for(int x=-3200;x<=3200;x+=1600)
-                    for(int z=-3200;z<=3200;z+=1600)
-                        if(cities.Query(frame.SurfacePoint(x,z)).Height>.01) clear=false;
-                    if(clear) return frame;
-                }
+                if((b-a).Length<10000) continue;
+                var frame=new PlanetFrame(a+b,a.Cross(b-a));
+                if(!arcs.Any(arc=>Math.Abs(frame.Up.Dot(arc.Right))*arc.Radius<5000 &&
+                    (arc.Normal(Math.Clamp(arc.Station(frame.Up),0,arc.Length))-frame.Up).Length*arc.Radius<5000))
+                    return frame;
             }
         }
         throw new Exception("No bare ground crossing for terrain check");
@@ -57,6 +53,8 @@ internal sealed class WalkingCheck
         cells=SphericalRoadNetwork.Instance.Cells;
         var route=BareCrossing(round);
         view.SetMovementMode(false);
+        var begin=typeof(OrbitPreviewController).GetMethod("BeginTest",Private);
+        begin.Invoke(view,new[]{Enum.Parse(begin.GetParameters()[0].ParameterType,"Rail")});
         var aim=Quaternion.LookRotation(-route.SurfacePoint(0,-640).Unit.Float,route.Forward.Float);
         typeof(OrbitPreviewController).GetField("orbitRotation",Private).SetValue(view,aim);
         view.SetAltitudeMeters(20);

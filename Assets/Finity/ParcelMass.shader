@@ -17,18 +17,18 @@ Shader "Finity/ParcelMass"
             #include "CityAir.hlsl"
             #include "BuildingUse.hlsl"
 
-            float3 _PlanetWorldLightDirection, _PlanetSunColor, _ReliefWorldLightDir;
-            float _PlanetAmbientLight, _GlobeLight;
+            sampler2D _RegionalHeight;
+            float4 _RegionalHeight_TexelSize;
+            float4x4 _ParcelToPlanet;
 
-            // Matches ParcelMassStream.Sector. One record drives the whole
-            // curved triangular cap sector and its outer vertical wall.
+            // All three heights come from the same welded cut as CPU picking.
             struct Sector
             {
                 float3 center; float height;
-                float3 a; float coverage;
-                float3 b; float bottom;
-                float3 wallNormal; uint tint;
-                float2 centerUV, aUV, bUV, padding;
+                float3 a; float aHeight;
+                float3 b; float bHeight;
+                float coverage; uint edgesAndUse;
+                float2 centerUV, aUV, bUV;
             };
             StructuredBuffer<Sector> _Sectors;
 
@@ -37,17 +37,16 @@ Shader "Finity/ParcelMass"
                 float4 clip   : SV_POSITION;
                 float3 world  : TEXCOORD0;
                 float3 normal : TEXCOORD1;
-                float3 meta   : TEXCOORD2;
+                float2 meta   : TEXCOORD2;
                 float2 street : TEXCOORD3;
+                float3 planet : TEXCOORD4;
                 float4 tint   : COLOR;
             };
 
             Output Vert(float3 vertex : POSITION)
             {
                 Output o;
-                uint index = (uint)vertex.z / 3u;
-                uint kind = (uint)vertex.z - index*3u;
-                Sector s = _Sectors[index];
+                Sector s = _Sectors[(uint)vertex.z];
                 float3 w = float3(1-vertex.x-vertex.y,vertex.xy);
                 float3 p = w.x*s.center + w.y*s.a + w.z*s.b;
                 // Restore curvature without subtracting two planet-sized
@@ -57,18 +56,28 @@ Shader "Finity/ParcelMass"
                 float len = length(radial);
                 float sag = -(dot(p,p)+2*radius*p.y)/(radius+len);
                 float3 up = radial/len;
-                float height = kind==2 ? s.bottom : s.height;
+                float height = dot(w,float3(s.height,s.aHeight,s.bHeight));
                 p += up*(sag+height);
                 o.world = mul(unity_ObjectToWorld, float4(p,1)).xyz;
-                // During the overhead fade the proxy must cover even the
-                // tallest roofs. Move only its depth along the same eye ray.
-                // Restore physical depth for oblique views near the ground.
-                float bias=.55*smoothstep(3200,7000,_WorldSpaceCameraPos.y)*step(.00001,_CityDetail);
+                // GrowthPlanner allows roofs up to 1.25 times local height.
+                // Cover that extra rise during the handoff, without pulling
+                // low districts kilometres in front of the viaducts.
+                float3 eye = _WorldSpaceCameraPos-o.world;
+                float bias=min(.55,(.25*height+1)/max(1,eye.y));
+                bias*=smoothstep(3200,7000,_WorldSpaceCameraPos.y)*step(.00001,_CityDetail);
+                bias*=1-smoothstep(3800,4400,length(eye.xz));
                 o.clip = UnityWorldToClipPos(lerp(o.world,_WorldSpaceCameraPos,bias));
-                o.normal = UnityObjectToWorldNormal(kind==0 ? up : s.wallNormal);
-                o.meta = float3(kind==0 ? 1 : kind==1 ? 3 : 2,height,s.coverage);
+                o.normal = UnityObjectToWorldNormal(up);
+                o.planet = mul((float3x3)_ParcelToPlanet,up);
+                float2 edges = ((s.edgesAndUse >> uint2(0,8)) & 255u)/255.0;
+                o.meta = float2(height,dot(w,float3(s.coverage,edges)));
                 o.street = w.x*s.centerUV + w.y*s.aUV + w.z*s.bUV;
-                o.tint = float4((s.tint >> uint4(0,8,16,24)) & 255u)/255.0;
+                // Share material colour as well as geometry at each joint.
+                // Only the administrative overlay has a discrete boundary.
+                float t = saturate(log(1+height/180)/3.15);
+                float3 concrete = lerp(float3(.51,.56,.58),float3(.71,.71,.67),saturate(2*t));
+                concrete = lerp(concrete,float3(.85,.77,.63),saturate(2*t-1));
+                o.tint = float4(concrete,(s.edgesAndUse>>16)/255.0);
                 return o;
             }
 
@@ -101,67 +110,78 @@ Shader "Finity/ParcelMass"
                 return lerp(value,.74+.18*block.z,smoothstep(40,230,footprint));
             }
 
-            float4 Frag(Output i) : SV_Target
+            // Match the analytic ground ray even on subpixel slivers, where
+            // interpolating a world position can introduce metres of error.
+            float OrbitalDepth(float4 pixel, float height, inout float3 delta)
+            {
+                float2 ndc = pixel.xy*(2/_ScreenParams.xy)-1;
+                #if UNITY_UV_STARTS_AT_TOP
+                    ndc.y = -ndc.y;
+                #endif
+                float3 ray = float3(ndc/float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11),-1);
+                float3 eye = _WorldSpaceCameraPos+float3(0,6371000,0);
+                float3 center = mul((float3x3)UNITY_MATRIX_V,-eye);
+                float h = height;
+                float3 p = _WorldSpaceCameraPos;
+                float c = (p.y-h)*(12742000+p.y+h)+dot(p.xz,p.xz);
+                if(c<=0) return pixel.z;
+                float b = dot(center,ray);
+                float disc = b*b-dot(ray,ray)*c;
+                // A sloping roof on the far side of the limb can face the
+                // camera. Keep its far root or it will jump in front of the
+                // planet, drawing a bright line below the horizon.
+                float root = sqrt(max(0,disc));
+                float invZ = (b+(dot(eye+delta,delta)>0 ? -root : root))/max(1,c);
+                // The chord may lie below the rock. Stop scattering at the
+                // spherical roof too, especially along grazing orbital rays.
+                if(invZ>0) delta=mul((float3x3)UNITY_MATRIX_I_V,ray)/invZ;
+                float z = UNITY_MATRIX_P._m23*invZ-UNITY_MATRIX_P._m22;
+                #if !defined(UNITY_REVERSED_Z)
+                    z = (z-UNITY_NEAR_CLIP_VALUE)/(1.0-UNITY_NEAR_CLIP_VALUE);
+                #endif
+                return saturate(z);
+            }
+
+            float3 RegionalColor(float3 p)
+            {
+                // Periodic longitude, inclusive polar rows. Fixed LOD avoids
+                // derivative spikes at the longitude wrap.
+                float2 uv = float2(atan2(p.z,p.x)*.1591549431,atan2(p.y,length(p.xz))*.3183098862)+.5;
+                uv.y *= 1-_RegionalHeight_TexelSize.y;
+                float h = tex2Dlod(_RegionalHeight,float4(uv+.5*_RegionalHeight_TexelSize.xy,0,0)).r;
+                float3 concrete = lerp(float3(.40,.46,.49),float3(.65,.68,.66),smoothstep(0,.55,h));
+                return lerp(concrete,float3(.83,.75,.60),smoothstep(.42,.84,h));
+            }
+
+            float4 Frag(Output i, out float depth : SV_Depth) : SV_Target
             {
                 float3 d = i.world - _WorldSpaceCameraPos;
                 float opacity=1-CityDetailWeight(d);
                 clip(opacity-.0001);
                 float3 n = normalize(i.normal);
-                bool isWall = i.meta.x >= 1.5;
-                float heightFrac = isWall ? saturate(i.meta.x - 2.0) : 1.0;
+                float density=saturate(i.meta.y);
+                float footprint=max(length(ddx(i.street)),length(ddy(i.street)));
+                float blocks=RoofPattern(i.street,density,7,footprint);
+                float coarse=RoofPattern(i.street/8,density,17,footprint/8);
+                float district=.68+.34*BlockNoise(floor(i.street/float2(4800,3072))).x;
+                coarse=lerp(district,coarse,.34);
+                float pattern=lerp(blocks,coarse,smoothstep(45,240,footprint));
+                pattern=lerp(pattern,1,smoothstep(380,1800,footprint));
+                float3 tint=lerp(float3(.61,.84,1.12),float3(.93,.98,1),saturate((pattern-.42)*2));
+                float3 albedo=i.tint.rgb*tint*lerp(.76,1.08,density)*pattern;
+                float seam=1-pattern;
 
-                float seam = 0;
-                float3 albedo = i.tint.rgb;
-                if (isWall)
-                {
-                    float band = max(0, i.meta.y) / 280.0;
-                    float fw = max(fwidth(band), 1e-4);
-                    seam = saturate(0.75 - abs(frac(band + 0.5) - 0.5) / fw) * saturate(1.0 - 1.5 * fw);
-                    albedo *= (1.0 - 0.15 * seam) * lerp(0.76, 0.98, saturate(heightFrac * 1.7));
-                }
-                else
-                {
-                    float density=saturate(i.meta.z);
-                    float footprint=max(length(ddx(i.street)),length(ddy(i.street)));
-                    float blocks=RoofPattern(i.street,density,7,footprint);
-                    float coarse=RoofPattern(i.street/8,density,17,footprint/8);
-                    float district=.68+.34*BlockNoise(floor(i.street/float2(4800,3072))).x;
-                    coarse=lerp(district,coarse,.34);
-                    float pattern=lerp(blocks,coarse,smoothstep(45,240,footprint));
-                    pattern=lerp(pattern,1,smoothstep(380,1800,footprint));
-                    float3 tint=lerp(float3(.61,.84,1.12),float3(.93,.98,1),saturate((pattern-.42)*2));
-                    albedo*=tint*lerp(.82,1.04,density)*pattern;
-                    seam=1-pattern;
-                }
-
-                float3 viewDir = normalize(-d);
-                float facing = saturate(dot(viewDir, n));
-
-                float fly = _GlobeLight>.5 ? saturate((85000-_WorldSpaceCameraPos.y)/73000) : saturate(_CityFlying);
-                float3 radialUp = normalize(i.world + float3(0, 6371000.0, 0));
-                float upDot = dot(n, radialUp);
-
-                float3 sunDir = normalize(_GlobeLight>.5 ? _ReliefWorldLightDir : _PlanetWorldLightDirection);
-                float orbSun = saturate(dot(n, sunDir));
-                float3 orbAmbient = max(_PlanetAmbientLight.xxx, float3(0.10, 0.13, 0.16));
-                float3 orbLit = albedo * (orbAmbient + 0.86 * orbSun * _PlanetSunColor);
-                if(_GlobeLight>.5) orbLit=albedo*(float3(.30,.36,.41)+orbSun*float3(.88,.81,.70));
-                orbLit += float3(0.03, 0.05, 0.08) * pow(1.0 - facing, 3.0);
-
+                float range = max(.001,length(d));
+                float orbital = smoothstep(200000,1900000,range);
+                if (orbital>0)
+                    albedo = lerp(albedo,RegionalColor(i.planet),orbital);
+                depth = i.clip.z;
+                if(range>=100000 || _CityDetail<=0) depth=OrbitalDepth(i.clip,i.meta.x,d);
                 float shadow = _CityDetail>.001 ? lerp(1,CitySun(i.world+3*n),_CityDetail) : 1;
-                float flySun = saturate(dot(n, CityLight)) * shadow;
-                float3 flyAmbient = float3(0.325, 0.415, 0.518) * (0.83 + 0.16 * upDot);
-                flyAmbient *= lerp(0.62, 1.0, smoothstep(0, 750, max(0, i.meta.y)));
-                float3 flyLit = albedo * (flyAmbient + flySun * float3(1.14, 1.026, 0.825));
-
-                float3 color = lerp(orbLit, flyLit, fly);
+                float3 color = albedo*Daylight(_WorldSpaceCameraPos+d,n,shadow);
                 if (_ShowUses > 0.5)
-                {
-                    float useSun = lerp(orbSun, flySun, fly);
-                    color = BuildingUseColor(i.tint.a, n, useSun) * (1.0 - 0.12 * seam);
-                }
-
-                return float4(CityHazeAt(color,d,fly),opacity);
+                    color = BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow)*(1-.12*seam);
+                return float4(AerialPerspective(color,d),opacity);
             }
             ENDHLSL
         }

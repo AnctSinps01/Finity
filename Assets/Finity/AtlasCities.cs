@@ -45,7 +45,7 @@ namespace FinityDemo
         {
             material.SetInt("_PlanMode",(int)Layer);
             if(Layer==AtlasLayer.Relief)
-                relief ??= new ParcelMassStream(world,Cities,view.Space,true);
+                relief ??= new ParcelMassStream(world,Cities,view.Space);
             relief?.Follow(null,InRelief);
         }
 

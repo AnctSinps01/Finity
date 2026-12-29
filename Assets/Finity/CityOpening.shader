@@ -10,6 +10,7 @@ Shader "Finity/CityOpening"
             Cull Off ZWrite Off
             Stencil { Ref 1 WriteMask 1 Comp Always Pass Replace }
             HLSLPROGRAM
+            #pragma target 4.5
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
@@ -25,7 +26,7 @@ Shader "Finity/CityOpening"
             half4 frag(Vertex v):SV_Target
             {
                 clip(CityDetailWeight(v.ray)-.0001);
-                return half4(CitySky(normalize(v.ray)),1);
+                return half4(AirSky(normalize(v.ray)),1);
             }
             ENDHLSL
         }

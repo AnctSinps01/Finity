@@ -22,21 +22,21 @@ public static class UrbanCheck
         int[] count=new int[8];
         double h=0,d=0,low=1e5,high=0,deep=0;
         const int samples=160000;
-        int bare=0;
+        for(int i=0;i<UrbanFields.Width*UrbanFields.Height;i++)
+            Check(grid[i].Height>=UrbanFields.MinimumRise,"Missing low-rise floor");
         for(int i=0;i<samples;i++)
         {
             double y=1-(i+.5)*2/samples,r=Math.Sqrt(1-y*y),a=2.39996323*i;
             var q=city.Query(new PlanetVector(r*Math.Cos(a),y,r*Math.Sin(a)));
             double sum=0;
             for(int j=0;j<8;j++){Check(q.Weight(j)>=0,"Negative share");sum+=q.Weight(j);}
-            Check(Math.Abs(sum-1)<1e-5 && q.Height>=0 && q.Depth>=0,"Invalid sample");
+            Check(Math.Abs(sum-1)<1e-5 && q.Height>=UrbanFields.MinimumRise-.001 && q.Depth>=0,"Invalid sample");
             count[q.Role]++;
             h+=q.Height/samples;
             d+=q.Depth/samples;
             low=Math.Min(low,q.Total); high=Math.Max(high,q.Height); deep=Math.Max(deep,q.Depth);
-            if(q.Total==0) bare++;
         }
-        Debug.Log($"[Urban] H={grid.MeanHeight:F2} D={grid.MeanDepth:F2} sampled H={h:F2} D={d:F2} bare={bare} low={low:F1} high={high:F1} deep={deep:F1} mix={string.Join(",",count)}");
+        Debug.Log($"[Urban] H={grid.MeanHeight:F2} D={grid.MeanDepth:F2} sampled H={h:F2} D={d:F2} floor={UrbanFields.MinimumRise} low={low:F1} high={high:F1} deep={deep:F1} mix={string.Join(",",count)}");
         Check(Math.Abs(grid.MeanHeight+grid.MeanDepth-500)<.001 && Math.Abs(h+d-500)<2,"Thickness budget");
         Check(count.All(v=>v>100) && high>2200 && deep>1000,"Insufficient variation");
         for(int j=-90;j<=90;j++)
@@ -155,6 +155,29 @@ public static class UrbanCheck
         // Bedrock alone would also pass the brightness check. Exercise the
         // sector buffer, its packed role and the actual rendered cap coverage.
         var concrete=tex.GetPixels32();
+        // Compare the composite with the same city over clear space. Inside
+        // the disc, rock and subpixel roads must not punch through the caps.
+        var planet=GameObject.Find("Planet Ray Proxy").GetComponent<Renderer>();
+        planet.enabled=false;
+        try
+        {
+            camera.Render();
+            Capture(rt,null);
+        }
+        finally { planet.enabled=true; }
+        int covered=0,occluded=0;
+        for(int y=h/2-166;y<h/2+166;y+=2)
+        for(int x=w/2-166;x<w/2+166;x+=2)
+        {
+            if((x-w/2)*(x-w/2)+(y-h/2)*(y-h/2)>166*166) continue;
+            Color cap=readback.GetPixel(x,y);
+            if(cap.g<.04f) continue; // open rock
+            Color surface=concrete[y*w+x];
+            covered++;
+            if(Math.Abs(cap.g-surface.g)>.025f) occluded++;
+        }
+        Debug.Log($"[Urban] orbital cap occlusion {occluded}/{covered}");
+        Check(covered>12000 && occluded<covered*.002,"Ground or filtered roads obscured orbital caps");
         Call(atlas,"ToggleModelUses");
         camera.Render();
         Capture(rt,"globe-use");
@@ -406,7 +429,7 @@ public static class UrbanCheck
                 for(int c=0;c<4;c++)
                 {
                     var child=cities.Parcel(cells,pid.Child(c));
-                    Check(child.AreaKm2>0 && child.Height>=0,"Invalid prefix child mass");
+                    Check(child.AreaKm2>0 && child.Height>=UrbanFields.MinimumRise-1e-6,"Invalid prefix child mass");
                     aSum+=child.AreaKm2;
                     ahSum+=child.AreaKm2*child.Height;
                 }
@@ -417,7 +440,7 @@ public static class UrbanCheck
         }
         Check(Math.Abs(l1Weighted/l1Area-cities.Fields.MeanHeight)<1e-5,"L1 aggregate mean mismatch");
 
-        // Verify top-down L5 -> L12 multi-scale refinement conservation, variation and determinism.
+        // Verify top-down L5 -> L15 multi-scale refinement conservation, variation and determinism.
         var probes=new System.Collections.Generic.List<PlanetVector>
         {
             UrbanSurvey.Location(cities.Fields.HighPoint),
@@ -427,7 +450,7 @@ public static class UrbanCheck
         int refinedChecks=0,variedSteps=0;
         foreach(var dir in probes)
         {
-            for(int level=5;level<=11;level++)
+            for(int level=5;level<PlanetDetail.MaxLevels;level++)
             {
                 var pid=cells.GetCellId(dir,level);
                 var parent=cities.Parcel(cells,pid);
@@ -436,7 +459,7 @@ public static class UrbanCheck
                 {
                     var cid=pid.Child(c);
                     var child=cities.Parcel(cells,cid);
-                    Check(child.AreaKm2>0 && child.Height>=0,$"Invalid refined child {cid}");
+                    Check(child.AreaKm2>0 && child.Height>=UrbanFields.MinimumRise-1e-6,$"Invalid refined child {cid}");
                     aSum+=child.AreaKm2;
                     ahSum+=child.AreaKm2*child.Height;
                     lo=Math.Min(lo,child.Height);
@@ -454,7 +477,7 @@ public static class UrbanCheck
             Check(first.Height==second.Height && first.AreaKm2==second.AreaKm2 && first.Role==second.Role,"Non-deterministic parcel height");
         }
         Check(variedSteps>20,"Multi-scale refinement produced no local height differentiation");
-        Debug.Log($"[Urban] parcel hierarchy conserved L1..L12: meanH={parcels.MeanHeight:F2}m refinedChildren={refinedChecks} variedSplits={variedSteps}");
+        Debug.Log($"[Urban] parcel hierarchy conserved L1..L15: meanH={parcels.MeanHeight:F2}m refinedChildren={refinedChecks} variedSplits={variedSteps}");
 
         // Verify adaptive frustum progression across altitudes and clean near-field CityStream handoff.
         var high=UrbanSurvey.Location(cities.Fields.HighPoint);
@@ -475,6 +498,8 @@ public static class UrbanCheck
             Check(masses.TriangleCount>masses.VisibleParcels*2,"Empty orbital draw range");
             Check(masses.Hit(camera,view.PositionMeters,view.Forward,out var hit) &&
                 hit.Unit.Dot(target)>.999999999,"Orbit pick drift after moving");
+            Check(Math.Abs(hit.Length-PlanetDetail.EarthRadiusMeters-masses.VisibleHeightAt(target))<.05,
+                $"Spherical height mismatch at {i}: {hit.Length-PlanetDetail.EarthRadiusMeters:F2} vs {masses.VisibleHeightAt(target):F2}");
         }
 
         view.FocusAtlas(high,45000);
@@ -485,6 +510,25 @@ public static class UrbanCheck
             "Picking missed the rendered high-city cap");
         Check(masses.VisibleParcels>50 && approachMaxL>orbitMaxL && approachMaxL<=ParcelMassStream.MaxRenderLevel,
             $"Frustum LOD did not refine on zoom ({orbitMaxL} -> {approachMaxL})");
+
+        // Straddle the polygon boundary at multiple points, including edges
+        // split by a neighbour. At 2 cm separation there should be no step.
+        var cell=cells.GetCell(high,ParcelMassStream.MaxRenderLevel);
+        double maxJump=0;
+        for(int i=0;i<cell.Vertices.Length;i++)
+        {
+            var a=cell.Vertices[i].Unit;
+            var b=cell.Vertices[(i+1)%cell.Vertices.Length].Unit;
+            var offset=a.Cross(b).Unit*(.01/PlanetDetail.EarthRadiusMeters);
+            for(int j=1;j<=7;j++)
+            {
+                var p=(a*(8-j)+b*j).Unit;
+                double jump=Math.Abs(masses.VisibleHeightAt(p+offset)-masses.VisibleHeightAt(p-offset));
+                maxJump=Math.Max(maxJump,jump);
+            }
+        }
+        Debug.Log($"[Urban] roof boundary max jump over 2 cm = {maxJump:F4} m");
+        Check(maxJump<.25,"Disconnected roof boundary");
 
         // Now stream real near-field CityStream buildings underneath and verify zero L11 overlap.
         view.FlyCity(high);

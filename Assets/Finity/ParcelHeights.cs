@@ -27,6 +27,7 @@ namespace FinityDemo
     public sealed class ParcelHeights
     {
         const int PrefixLevel = AdministrativeSurvey.Level;
+        const double Floor = UrbanFields.MinimumRise;
         const int MaxCachedQuads = 65536;
 
         // Ground coverage endpoints [low%, high%] matching Finity.Growth.GrowthProfile.Rules.
@@ -101,8 +102,7 @@ namespace FinityDemo
                     for (int r = 0; r < 8; r++) roleAcc[r] += qv.Weight(r);
                 }
 
-                double hMean = hAcc / wAcc;
-                if (qCentre.Height <= 0 && hMean < 8.0) hMean = 0;
+                double hMean = Math.Max(Floor,hAcc / wAcc);
                 rawHeight[i] = hMean;
 
                 int bestRole = 0;
@@ -111,17 +111,17 @@ namespace FinityDemo
                 rawRole[i] = (byte)bestRole;
                 rawCov[i] = EstimateCoverage(hMean, roleAcc, wAcc);
 
-                weightedSum += area * hMean;
+                weightedSum += area * (hMean-Floor);
                 areaSum += area;
             }
 
             // Preserve the exact planetary mean construction height of UrbanFields.
-            double scale = weightedSum > 0 ? (survey.Fields.MeanHeight * areaSum) / weightedSum : 1.0;
+            double scale = weightedSum > 0 ? ((survey.Fields.MeanHeight-Floor) * areaSum) / weightedSum : 1.0;
             double finalWeighted = 0;
             for (int i = 0; i < AdministrativeSurvey.Count; i++)
             {
-                double h = rawHeight[i] * scale;
-                float cov = h <= 0 ? 0f : rawCov[i];
+                double h = Floor+(rawHeight[i]-Floor)*scale;
+                float cov = rawCov[i];
                 l5[i] = new ParcelMass(land[i].Area, h, cov, (float)(h * 1.25), rawRole[i]);
                 finalWeighted += land[i].Area * h;
             }
@@ -221,14 +221,6 @@ namespace FinityDemo
                 for (int c = 0; c < 4; c++) areas[c] = 0.25 * parent.AreaKm2;
             }
 
-            if (parent.Height <= 0)
-            {
-                Span<ParcelMass> bare = stackalloc ParcelMass[4];
-                for (int c = 0; c < 4; c++)
-                    bare[c] = new ParcelMass(areas[c], 0, 0, 0, (byte)survey.Query(centers[c]).Role);
-                return new Quad(bare[0], bare[1], bare[2], bare[3]);
-            }
-
             int childLevel = parentId.Level + 1;
             int l5 = (int)parentId.Ancestor(PrefixLevel).Path;
             var town = survey.Administration.At(l5, Division.Town);
@@ -256,7 +248,7 @@ namespace FinityDemo
                 if (childLevel <= 7)
                 {
                     // Tens of kilometres: resolve continuous field gradients, town core attraction & hubs.
-                    double fieldTerm = q.Height <= 0.5f ? 0.015 : q.Height + 20.0;
+                    double fieldTerm = q.Height + 20.0;
                     double distKm = (n - seatDir).Length * earthKm;
                     double ratio = distKm / townRadiusKm;
                     double core = Math.Exp(-1.6 * ratio * ratio);
@@ -288,9 +280,9 @@ namespace FinityDemo
                 }
             }
 
-            // Strictly conserve total built volume V = A_parent * H_parent with water-filling cap.
-            double totalVolume = parent.AreaKm2 * parent.Height;
-            double cap = Math.Min(18000.0, Math.Max(2.25 * parent.Height, parent.Height + 650.0));
+            // Reserve the common floor before distributing the remaining volume.
+            double totalVolume = parent.AreaKm2 * Math.Max(0,parent.Height-Floor);
+            double cap = Math.Min(18000.0, Math.Max(2.25 * parent.Height, parent.Height + 650.0))-Floor;
             Span<double> heights = stackalloc double[4];
             Span<bool> active = stackalloc bool[4] { true, true, true, true };
             double remainingVolume = totalVolume;
@@ -305,7 +297,7 @@ namespace FinityDemo
                 {
                     double remArea = 0;
                     for (int c = 0; c < 4; c++) if (active[c]) remArea += areas[c];
-                    double uniform = remArea > 0 ? remainingVolume / remArea : parent.Height;
+                    double uniform = remArea > 0 ? remainingVolume / remArea : parent.Height-Floor;
                     for (int c = 0; c < 4; c++) if (active[c]) heights[c] = uniform;
                     break;
                 }
@@ -343,7 +335,8 @@ namespace FinityDemo
             {
                 var q = samples[c];
                 for (int r = 0; r < 8; r++) roleBuf[r] = q.Weight(r);
-                float cov = heights[c] <= 0 ? 0f : EstimateCoverage(heights[c], roleBuf, 1.0);
+                heights[c] += Floor;
+                float cov = EstimateCoverage(heights[c], roleBuf, 1.0);
                 float peak = (float)(heights[c] * (1.18 + 0.14 * Math.Max(0, SignedNoise(worldSeed ^ 0x5bd1e995u, childLevel, parentId.Child(c).Path))));
                 children[c] = new ParcelMass(areas[c], heights[c], cov, peak, (byte)q.Role);
             }

@@ -26,7 +26,8 @@ namespace FinityDemo
 
         public void Invalidate(int index) => ready[index] = false;
 
-        public void Configure(OrbitPreviewController view, Vector4 projection, float nearClip, float aspectLimit)
+        public void Configure(OrbitPreviewController view, Vector4 projection, float nearClip, float aspectLimit,
+            float roofAllowance=0)
         {
             radial = view.Normal.Float;
             right = view.Right.Float;
@@ -49,6 +50,10 @@ namespace FinityDemo
             sides[3] = new Vector4(0,1,ty,0);
             sides[4] = new Vector4(0,-1,ty,0);
             var r = View(radial);
+            // A raised roof can enter the bottom or side of an oblique view
+            // while its footprint on the rock sphere is still out of frame.
+            for(int i=1;i<=4;i++)
+                sides[i].w=roofAllowance*Mathf.Max(0,Side(sides[i],r));
             sides[5] = new Vector4(r.x,r.y,r.z,altitude*(1+Radius/(Radius+altitude)));
         }
 
@@ -102,7 +107,9 @@ namespace FinityDemo
                 float radius = cap*Radius;
                 float dx = view.z*sides[1].z-Mathf.Abs(view.x);
                 float dy = view.z*sides[3].z-Mathf.Abs(view.y);
-                if (view.z+radius < -sides[0].w || dx < -radius*sideX || dy < -radius*sideY) return 0;
+                if (view.z+radius < -sides[0].w ||
+                    dx+Mathf.Max(sides[1].w,sides[2].w) < -radius*sideX ||
+                    dy+Mathf.Max(sides[3].w,sides[4].w) < -radius*sideY) return 0;
                 int slot = start/PlanetDetail.PolygonCapacity;
                 var ring = rings[slot];
                 if (!ready[slot])

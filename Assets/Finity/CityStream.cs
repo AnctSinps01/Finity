@@ -23,6 +23,7 @@ namespace FinityDemo
         readonly RenderTexture shadow;
         bool dirty;
         PlanetVector shadowOrigin;
+        Vector3 shadowLight;
         public int Buildings { get; private set; }
         public int Decks { get; private set; }
         public int Shafts { get; private set; }
@@ -81,7 +82,6 @@ namespace FinityDemo
             Uses=new BuildingUseView(concrete);
             shadow=new RenderTexture(3072,3072,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear)
                 {name="City sunlight",filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp};
-            Shader.SetGlobalFloat("_CityFlying",1);
         }
 
         void Load(CellId id)
@@ -251,7 +251,10 @@ namespace FinityDemo
         public void Follow(PlanetVector position)
         {
             area.Follow(position);
-            if(!dirty && shadow.IsCreated() && (space.Frame.Origin-shadowOrigin).LengthSquared==0) return;
+            var light=(Vector3)Shader.GetGlobalVector("_AirSun");
+            if(!dirty && shadow.IsCreated() && (space.Frame.Origin-shadowOrigin).LengthSquared==0 &&
+                (shadowLight-light).sqrMagnitude<1e-8f) return;
+            shadowLight=light;
             shadowOrigin=space.Frame.Origin;
             dirty=false;
             if(!shadow.IsCreated()) shadow.Create();
@@ -310,7 +313,6 @@ namespace FinityDemo
         public void Dispose()
         {
             area.Clear();
-            Shader.SetGlobalFloat("_CityFlying",0);
             Shader.SetGlobalTexture("_CitySunHeights",null);
             GroundSurface.Release(shadow);
             GroundSurface.Release(concrete);

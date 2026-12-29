@@ -103,6 +103,7 @@ public static class PlayModeStartupCheck
         int round=SessionState.GetInt(Prefix+"round",0);
         if(round==0)
         {
+            AtmosphereCheck.Run(view);
             UndergroundCheck.Run(view);
             BridgeWalkCheck.Run(view);
             TransferWalkCheck.Run(view);

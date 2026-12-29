@@ -12,7 +12,7 @@ internal static class BridgeWalkCheck
         if(!ok) throw new Exception(message);
     }
 
-    internal static void Capture(OrbitPreviewController view,string name)
+    internal static Color Capture(OrbitPreviewController view,string name)
     {
         var camera=view.GetComponent<Camera>();
         const int w=1280,h=720;
@@ -31,6 +31,10 @@ internal static class BridgeWalkCheck
             tex.Apply();
             Directory.CreateDirectory("BridgeReview");
             File.WriteAllBytes("BridgeReview/"+name+".png",tex.EncodeToPNG());
+            Color center=Color.clear;
+            for(int y=h/2-8;y<h/2+8;y++)
+            for(int x=w/2-2;x<w/2+2;x++) center+=tex.GetPixel(x,y);
+            return center/64;
         }
         finally
         {
@@ -41,8 +45,49 @@ internal static class BridgeWalkCheck
         }
     }
 
+    static void CheckDistantDecks(OrbitPreviewController view)
+    {
+        var world=SphericalRoadNetwork.Instance;
+        var city=world.Administration.Result.Cities;
+        var sun=GameObject.Find("Preview Sun").transform;
+        var original=sun.localRotation;
+        // Compare exactly the same exposed deck under opposite solar angles.
+        for(int tier=0;tier<3;tier++)
+        {
+            var arc=world.Bridges.Arcs.First(a=>
+            {
+                if(a.Tier!=tier || a.Length<40000) return false;
+                double h=city.Parcel(world.Cells,world.Cells.GetCellId(a.Middle,ParcelMassStream.MaxRenderLevel)).Height;
+                return h>.12*a.Height && h<.68*a.Height;
+            });
+            view.SetAtlas(AtlasLayer.Relief);
+            view.FocusAtlas(arc.Middle,CityStream.LoadAltitude+100,arc.Right.Cross(arc.Middle));
+            view.Zoom(.2f);
+            try
+            {
+                foreach(int sign in new[]{1,-1})
+                {
+                    string label=sign==1 ? "day" : "night";
+                    sun.localRotation=Quaternion.LookRotation(-sign*(arc.Middle+arc.Right*.45).Float,arc.Right.Float);
+                    view.SetAltitudeMeters(CityStream.LoadAltitude+100);
+                    var distant=Capture(view,$"approach-{tier}-{label}");
+                    Require(view.Flight==null && (sign==1 ? distant.r>.36f : distant.grayscale<.16f),
+                        $"Tier {tier} incorrect {label} illumination: {distant}");
+                    view.SetAltitudeMeters(CityStream.LoadAltitude-100);
+                    var near=Capture(view,$"resident-{tier}-{label}");
+                    Require(view.Flight!=null && Math.Abs(distant.grayscale-near.grayscale)<.16f &&
+                        (sign==1 ? near.r>.28f : near.grayscale<.16f),
+                        $"Tier {tier} lighting jumped at handoff: {distant} to {near}");
+                    Debug.Log($"[Bridge] tier={tier} {label} distant={distant} resident={near}");
+                }
+            }
+            finally { sun.localRotation=original; }
+        }
+    }
+
     public static void Run(OrbitPreviewController view)
     {
+        CheckDistantDecks(view);
         var atlas=SphericalRoadNetwork.Instance.Bridges;
         view.SurveyBridge(false);
         Capture(view,"crossing");

@@ -80,6 +80,8 @@ namespace FinityDemo
         public int MaxLevels = PlanetDetail.MaxLevels;
         public float Allowance = PlanetDetail.AreaAllowance;
         public float ProjectedAspectLimit = PlanetDetail.ProjectedAspectLimit;
+        internal float RoofAllowance;
+        float lastRoofAllowance;
         float lastProjectedAspectLimit=float.NaN;
         public bool Frozen;
 
@@ -208,18 +210,19 @@ namespace FinityDemo
             }
             MaxLevels = Mathf.Clamp(MaxLevels, PlanetDetail.PrecomputedLevels, PlanetDetail.MaxLevels);
             var settings = new Vector4(MaxLevels, TargetCells, Allowance, camera.nearClipPlane);
-            if (!hasView || preciseViewChanged
+            if (!hasView || preciseViewChanged || RoofAllowance!=lastRoofAllowance
                 || !lastProjection.Equals(projectionParams) || !lastSettings.Equals(settings) || lastProjectedAspectLimit!=ProjectedAspectLimit)
             {
                 hasView = true; settleUpdates = 3;
                 lastProjection = projectionParams; lastSettings = settings;
                 lastProjectedAspectLimit=ProjectedAspectLimit;
+                lastRoofAllowance=RoofAllowance;
             }
             if (settleUpdates <= 0) return;
             settleUpdates--;
             float threshold = camera.pixelWidth*(float)camera.pixelHeight/Mathf.Max(1,TargetCells)*Mathf.Max(1,Allowance);
             SplitThreshold=threshold;
-            projection.Configure(view,projectionParams,camera.nearClipPlane,ProjectedAspectLimit);
+            projection.Configure(view,projectionParams,camera.nearClipPlane,ProjectedAspectLimit,RoofAllowance);
             Array.Clear(stats,1,7);
 
             highestBlock = 0;

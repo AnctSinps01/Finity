@@ -1,5 +1,12 @@
 Shader "Finity/AnalyticPlanet"
 {
+    // Diagnostic render targets store exact values and bypass lens effects.
+    Properties
+    {
+        [HideInInspector] _AuditFarView ("Far view audit", Int) = 0
+        [HideInInspector] _AuditCellContainment ("Cell audit", Int) = 0
+        [HideInInspector] _AuditTransport ("Transport audit", Int) = 0
+    }
     SubShader
     {
         Tags { "RenderType" = "Opaque" "Queue" = "Geometry-100" }
@@ -48,11 +55,6 @@ Shader "Finity/AnalyticPlanet"
 
             float3 SurfaceLighting(float3 normal)
             {
-                if(_PlanMode==12)
-                {
-                    float3 reliefKey=normalize(-0.58*_PlanetCameraRight+0.56*_PlanetCameraUp-0.59*_PlanetCameraForward);
-                    return float3(.30,.35,.39)+saturate(dot(normalize(normal),reliefKey))*float3(.82,.76,.66);
-                }
                 float daylight=saturate(dot(normalize(normal),normalize(_PlanetLightDirection)));
                 return _PlanetAmbientLight.xxx+0.8*daylight*_PlanetSunColor;
             }
@@ -88,7 +90,8 @@ Shader "Finity/AnalyticPlanet"
                 return xyz.x+low;
             }
 
-            float TransportArcCoverage(float3 basis,float3 offset,float3 dpdx,float3 dpdy,
+            // Coverage, transverse distance and pixel footprint in metres.
+            float3 TransportArcCoverage(float3 basis,float3 offset,float3 dpdx,float3 dpdy,
                 float3 siteA,float3 siteB,float3 endpointA,float3 endpointB,float radius,float widthMeters)
             {
                 float3 raw=basis+_PlanetRadialLo+offset;
@@ -96,6 +99,12 @@ Shader "Finity/AnalyticPlanet"
                 float3 p=raw*inverseLength;
                 float3 planeNormal=normalize(siteA-siteB);
                 float signedPlane=StableDot(basis,offset,planeNormal)*inverseLength;
+                // The whole great circle is a lower bound on distance to
+                // the finite arc. Bound the filter by both screen axes.
+                float pixelBound=radius*inverseLength*sqrt(dot(dpdx,dpdx)+dot(dpdy,dpdy));
+                float bandWidth=(_PlanMode>0 && _PlanMode!=12) ? max(widthMeters,1.32*pixelBound) : widthMeters;
+                [branch] if(radius*abs(signedPlane)>.5*(bandWidth+pixelBound)+1)
+                    return float3(0,1e20,0);
                 float3 distanceGradient;
                 float distanceMeters=TransportArcMeters(p,signedPlane,planeNormal,
                     endpointA,endpointB,radius,distanceGradient);
@@ -104,7 +113,7 @@ Shader "Finity/AnalyticPlanet"
                 float2 distanceDerivative=radius*float2(dot(dx,distanceGradient),dot(dy,distanceGradient));
                 float footprint=length(distanceDerivative);
                 if(_PlanMode>0 && _PlanMode!=12) widthMeters=max(widthMeters,1.32*footprint);
-                return TransportBandCoverage(distanceMeters,widthMeters,footprint);
+                return float3(TransportBandCoverage(distanceMeters,widthMeters,footprint),distanceMeters,footprint);
             }
 
             int WalkTransportSites(float3 basis,float3 offset,int tier,int seed)
@@ -136,7 +145,7 @@ Shader "Finity/AnalyticPlanet"
                 return abs(StableDot(basis,offset,plane))/max(length(gradient),1e-20);
             }
 
-            float TransportTierCoverage(float3 basis,float3 offset,float3 dpdx,float3 dpdy,int tier,float radius,float widthMeters)
+            float3 TransportTierCoverage(float3 basis,float3 offset,float3 dpdx,float3 dpdy,int tier,float radius,float widthMeters)
             {
                 float3 direction=basis+_PlanetRadialLo+offset;
                 float2 uv=float2(atan2(direction.z,direction.x)*0.1591549431+0.5,direction.y*0.5+0.5);
@@ -148,14 +157,15 @@ Shader "Finity/AnalyticPlanet"
                 int root=WalkTransportSites(basis,offset,tier-1,seed);
                 int2 range=_RootRanges[root];
                 float3 winner=_CellSites[root].xyz;
-                float coverage=0;
+                float3 coverage=0;
                 [loop] for(int i=0;i<range.y;i++)
                 {
                     int edgeIndex=range.x+i;
                     float3 endpointA=_TransportEdgeEndpoints[edgeIndex*2].xyz;
                     float3 endpointB=_TransportEdgeEndpoints[edgeIndex*2+1].xyz;
-                    coverage=max(coverage,TransportArcCoverage(basis,offset,dpdx,dpdy,
-                        winner,_CellSites[_RootNeighbors[edgeIndex]].xyz,endpointA,endpointB,radius,widthMeters));
+                    float3 arc=TransportArcCoverage(basis,offset,dpdx,dpdy,
+                        winner,_CellSites[_RootNeighbors[edgeIndex]].xyz,endpointA,endpointB,radius,widthMeters);
+                    if(arc.x>coverage.x || (arc.x==coverage.x && arc.y<coverage.y)) coverage=arc;
                 }
                 return coverage;
             }
@@ -192,8 +202,31 @@ Shader "Finity/AnalyticPlanet"
                 return true;
             }
 
-            float4 TransportSample(float3 rayLocal,float3 basis,int layer,bool groundHit,float groundDistance,out float shellDistance)
+            // Approximate the unloaded concrete deck using the same sample as
+            // the outline. Fade repeating details before they can alias.
+            float3 DeckColor(int layer,float width,float metres,float pixel)
             {
+                bool rail=layer<2;
+                float shoulder=rail ? 8 : 4;
+                float edge=TransportBandCoverage(abs(width*.5-metres-shoulder*.5),shoulder,pixel);
+                float median=TransportBandCoverage(metres,rail ? 8 : 3,pixel);
+                float pitch=rail ? width/(layer==0 ? 8 : 6) : 10;
+                float lane=abs(frac(metres/pitch+(rail ? 0 : .5))-.5)*pitch;
+                float detail=1-smoothstep(.25,.75,pixel/pitch);
+                float marking=rail ? -.23*TransportBandCoverage(lane,5,pixel)
+                                   : .16*TransportBandCoverage(lane,.5,pixel);
+                float tone=(rail ? .82 : .87)+(rail ? .17 : -.12)*edge-.23*median+detail*marking;
+                return float3(.663,.631,.561)*tone;
+            }
+
+            float4 TransportSample(float3 rayLocal,float3 ray,float3 basis,int layer,bool groundHit,float groundDistance,out float shellDistance)
+            {
+                // Below half a pixel the deck cannot win depth over a roof.
+                // Use a uniform branch so derivative quads stay intact.
+                float width=_TransportRoadWidthsMeters[layer];
+                float pixel=(_PlanetAltitudeMeters-_TransportRoadHeightsMeters[layer])*2*_PlanetTanHalfFov/_ScreenParams.y;
+                [branch] if(_AirEnabled>.5 && _AuditTransport==0 && pixel>2.5*width)
+                {shellDistance=-1;return 0;}
                 float3 shellOffset;
                 bool hit=RaySphere(rayLocal,basis,_TransportRoadHeightsMeters[layer],shellDistance,shellOffset);
                 float3 sx=ddx(shellOffset),sy=ddy(shellOffset);
@@ -201,11 +234,17 @@ Shader "Finity/AnalyticPlanet"
                 if(!hit || ((_TransportTierMask&(1<<layer))==0) || (groundHit&&shellDistance>=groundDistance)
                     || (_AuditTransport==0 && horizontal<_BridgeCutoff))
                 {shellDistance=-1;return 0;}
-                float coverage=TransportTierCoverage(basis,shellOffset,sx,sy,layer+1,
-                    _EarthRadiusMeters+_TransportRoadHeightsMeters[layer],_TransportRoadWidthsMeters[layer]);
-                float3 stone=_AuditTransport!=0 ? float3(1,0,0) : float3(0.67,0.63,0.56);
-                float3 litRoad=stone*SurfaceLighting(basis+_PlanetRadialLo+shellOffset);
-                return float4(litRoad,coverage*(_AuditTransport!=0 ? _TransportRoadAlpha : 1));
+                float3 band=TransportTierCoverage(basis,shellOffset,sx,sy,layer+1,
+                    _EarthRadiusMeters+_TransportRoadHeightsMeters[layer],width);
+                if(band.x<=0) return 0;
+                float3 light=SurfaceLighting(basis+_PlanetRadialLo+shellOffset);
+                if(_AuditTransport!=0) return float4(float3(1,0,0)*light,band.x*_TransportRoadAlpha);
+                if(_AirEnabled>.5)
+                {
+                    float3 p=_WorldSpaceCameraPos+ray*shellDistance;
+                    light=Daylight(p,normalize(AirPoint(p)),1);
+                }
+                return float4(DeckColor(layer,width,band.y,band.z)*light,band.x);
             }
 
             FragmentOutput Frag(Varyings input)
@@ -271,7 +310,7 @@ Shader "Finity/AnalyticPlanet"
                         float coverage=0;
                         [unroll] for(int i=0;i<3;i++)
                             coverage=max(coverage,TransportTierCoverage(basis,groundOffset,dpdx,dpdy,i+1,
-                                _EarthRadiusMeters,_TransportRoadWidthsMeters[i])*(1-i*0.21));
+                                _EarthRadiusMeters,_TransportRoadWidthsMeters[i]).x*(1-i*0.21));
                         color=lerp(color,_PlanMode==6 ? _PlanColors[27].rgb : float3(1,0.93,0.68),coverage*0.86);
                     }
                 }
@@ -281,12 +320,13 @@ Shader "Finity/AnalyticPlanet"
                     color=float3(.49,.477,.429)*SurfaceLighting(normal);
 
                 float3 ray=mul((float3x3)UNITY_MATRIX_I_V,float3(rayLocal.xy,-rayLocal.z));
-                float fly=(_PlanMode==0) ? saturate(_CityFlying) : 0;
-                if(fly>0 && _PlanetAltitudeMeters<0)
+                bool physical=_AirEnabled>.5 && (_PlanMode==0 || isRelief) &&
+                    _AuditTransport==0 && _AuditCellContainment==0 && _AuditFarView==0;
+                if(physical && _PlanetAltitudeMeters<0)
                 {
                     FragmentOutput underground;
                     float d=_ProjectionParams.z;
-                    underground.color=half4(CitySky(ray),1);
+                    underground.color=half4(AirSky(ray),1);
                     float4 projected=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*d,1));
                     underground.depth=saturate(projected.z/projected.w);
                     #if !UNITY_REVERSED_Z
@@ -294,11 +334,11 @@ Shader "Finity/AnalyticPlanet"
                     #endif
                     return underground;
                 }
-                if(groundHit && fly>0)
+                if(groundHit && physical)
                 {
-                    float3 delta=ray*groundDistance;
-                    float3 soil=float3(.39,.39,.37)*(.38+.58*CitySun(_WorldSpaceCameraPos+delta));
-                    color=lerp(color,soil,fly);
+                    float3 p=_WorldSpaceCameraPos+ray*groundDistance;
+                    float shadow=_CityDetail>.001 ? lerp(1,CitySun(p),_CityDetail) : 1;
+                    color=float3(.42,.41,.38)*Daylight(p,normalize(AirPoint(p)),shadow);
                 }
                 else if(groundHit && _BridgeAir>0 && _PlanMode==0)
                 {
@@ -311,17 +351,17 @@ Shader "Finity/AnalyticPlanet"
                 if(_PlanMode==0 || isRelief)
                 {
                     float d0,d1,d2;
-                    float4 road0=TransportSample(rayLocal,basis,0,groundHit,groundDistance,d0);
-                    float4 road1=TransportSample(rayLocal,basis,1,groundHit,groundDistance,d1);
-                    float4 road2=TransportSample(rayLocal,basis,2,groundHit,groundDistance,d2);
+                    float4 road0=TransportSample(rayLocal,ray,basis,0,groundHit,groundDistance,d0);
+                    float4 road1=TransportSample(rayLocal,ray,basis,1,groundHit,groundDistance,d1);
+                    float4 road2=TransportSample(rayLocal,ray,basis,2,groundHit,groundDistance,d2);
                     bool anyRoad=(d0>0&&road0.a>1e-5)||(d1>0&&road1.a>1e-5)||(d2>0&&road2.a>1e-5);
                     if(!groundHit&&!anyRoad)
                     {
-                        if(fly>.0001)
+                        if(physical)
                         {
                             FragmentOutput skyOut;
                             float d=_ProjectionParams.z;
-                            skyOut.color=half4(CitySky(ray)*fly,1);
+                            skyOut.color=half4(AirSky(ray),1);
                             float4 skyClip=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*d,1));
                             skyOut.depth=saturate(skyClip.z/skyClip.w);
                             #if !UNITY_REVERSED_Z
@@ -331,9 +371,12 @@ Shader "Finity/AnalyticPlanet"
                         }
                         if(_BridgeAir<=0 || isRelief) discard;
                     }
-                    if(d0>0&&road0.a>1e-5)surfaceDistance=min(surfaceDistance,d0);
-                    if(d1>0&&road1.a>1e-5)surfaceDistance=min(surfaceDistance,d1);
-                    if(d2>0&&road2.a>1e-5)surfaceDistance=min(surfaceDistance,d2);
+                    // A filtered, subpixel road still tints exposed rock but
+                    // cannot mask a whole pixel of the city drawn afterwards.
+                    float depthCoverage=groundHit && _AuditTransport==0 ? .5 : 1e-5;
+                    if(d0>0&&road0.a>=depthCoverage)surfaceDistance=min(surfaceDistance,d0);
+                    if(d1>0&&road1.a>=depthCoverage)surfaceDistance=min(surfaceDistance,d1);
+                    if(d2>0&&road2.a>=depthCoverage)surfaceDistance=min(surfaceDistance,d2);
                     [unroll] for(int rank=0;rank<3;rank++)
                     {
                         if(d0>=d1&&d0>=d2){if(d0>0)color=lerp(color,road0.rgb,road0.a);d0=-2;}
@@ -345,7 +388,7 @@ Shader "Finity/AnalyticPlanet"
                 // Local Unity geometry and analytic intersections share metre depth.
                 float4 clipPosition=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*surfaceDistance,1));
                 FragmentOutput output;
-                if(fly>.0001) color=CityHaze(color,ray*surfaceDistance);
+                if(physical) color=AerialPerspective(color,ray*surfaceDistance);
                 else if(_BridgeAir>0 && _PlanMode==0) color=BridgeHaze(color,ray,surfaceDistance);
                 output.color=half4(color,1);
                 output.depth=clipPosition.z/clipPosition.w;

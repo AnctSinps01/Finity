@@ -54,12 +54,10 @@ Shader "Finity/City"
                     return float4(lerp(stone,float3(.072,.092,.105),fog),1);
                 }
                 float shadow=CitySun(i.world+3*n);
-                float sun=saturate(dot(n,CityLight))*shadow;
-                float3 ambient=float3(.325,.415,.518)*(.83+.16*n.y+.09*n.x);
-                ambient*=lerp(.55,1,smoothstep(0,750,i.world.y));
-                float3 color=albedo*(ambient+sun*float3(1.14,1.026,.825));
+                float sun=saturate(dot(n,_AirSun))*shadow;
+                float3 color=albedo*Daylight(i.world,n,shadow);
                 if(_ShowUses>.5) color=BuildingUseColor(i.tint.a,n,sun)*(1-.12*seam);
-                return float4(CityHaze(color,d),1);
+                return float4(AerialPerspective(color,d),1);
             }
             ENDHLSL
         }

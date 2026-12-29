@@ -111,7 +111,8 @@ namespace FinityDemo
                 (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(1350,2600,(float)altitude)));
             planet.SetFloat("_BridgeAir",air);
             concrete.SetFloat("_BridgeAir",air);
-            planet.SetFloat("_BridgeCutoff",chunks.Count==0 ? 0 : 2250);
+            // Keep the analytic deck out of the gaps between resident tracks.
+            planet.SetFloat("_BridgeCutoff",chunks.Count==0 ? 0 : (float)reach-350);
             if(chunks.Count==0 && shadow.IsCreated()) shadow.Release();
             lightOrigin=default;
         }

@@ -49,6 +49,7 @@ namespace Finity.Planning
     {
         public const int Width=1024,Height=513;
         public const double Target=500;
+        public const float MinimumRise=24;
         const double Radius=6371, Step=Math.PI/(Height-1);
         readonly UrbanPoint[] nodes=new UrbanPoint[Width*Height];
         public UrbanPoint this[int i]=>nodes[i];
@@ -107,14 +108,26 @@ namespace Finity.Planning
                     if(point.Depth>nodes[DeepPoint].Depth) DeepPoint=i;
                 }
             }
-            // A single scale factor preserves local H:D ratios. Bare sites stay bare.
+            // Preserve the original underground field and both global budgets.
+            // Fund the low-rise floor only from the height above that floor.
             float scale=(float)(Target/(h+d));
             MeanHeight=h*scale;
             MeanDepth=d*scale;
+            double excess=0;
+            for(int y=0;y<Height;y++)
+            {
+                double weight=RowWeight(y)/Width;
+                for(int x=0;x<Width;x++)
+                    excess+=Math.Max(0,nodes[y*Width+x].Height*scale-MinimumRise)*weight;
+            }
+            float adjustment=(float)((MeanHeight-MinimumRise)/excess);
             for(int i=0;i<nodes.Length;i++)
             {
                 var q=nodes[i];
-                nodes[i]=new UrbanPoint(q.Primary,q.Secondary,q.Profile*new Vector4(scale,scale,1,1));
+                var profile=q.Profile;
+                profile.X=MinimumRise+Math.Max(0,q.Height*scale-MinimumRise)*adjustment;
+                profile.Y*=scale;
+                nodes[i]=new UrbanPoint(q.Primary,q.Secondary,profile);
             }
         }
 

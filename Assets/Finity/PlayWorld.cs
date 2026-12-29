@@ -81,10 +81,6 @@ namespace FinityDemo
                 Masses ??= new ParcelMassStream(world,cities,space);
                 Masses.SetShowUses(showUses);
                 Masses.Follow(City,altitude>=0);
-
-                float air=!moving ? 0f : altitude<=12000 ? 1f :
-                    Mathf.Clamp01((float)((85000.0-altitude)/73000.0));
-                Shader.SetGlobalFloat("_CityFlying",air);
             }
             else
             {
@@ -92,7 +88,6 @@ namespace FinityDemo
                 City=null;
                 Masses?.Dispose();
                 Masses=null;
-                Shader.SetGlobalFloat("_CityFlying",0f);
                 Shader.SetGlobalFloat("_CityDetail",0f);
             }
             Roads.Follow(position,City!=null);
@@ -104,7 +99,6 @@ namespace FinityDemo
             City=null;
             Masses?.Dispose();
             Masses=null;
-            Shader.SetGlobalFloat("_CityFlying",0f);
             Shader.SetGlobalFloat("_CityDetail",0f);
             base.Dispose();
         }
