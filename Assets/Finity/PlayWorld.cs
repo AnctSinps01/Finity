@@ -75,9 +75,7 @@ namespace FinityDemo
                     City=null;
                 }
 
-                float detail=City==null ? 0 : Mathf.SmoothStep(0,1,Mathf.InverseLerp(
-                    (float)CityStream.LoadAltitude,4800f,(float)altitude));
-                Shader.SetGlobalFloat("_CityDetail",detail);
+                Shader.SetGlobalFloat("_CityDetail",City==null ? 0 : 1);
                 Masses ??= new ParcelMassStream(world,cities,space);
                 Masses.SetShowUses(showUses);
                 Masses.Follow(City,altitude>=0);

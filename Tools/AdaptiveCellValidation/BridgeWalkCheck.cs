@@ -61,7 +61,10 @@ internal static class BridgeWalkCheck
                 return h>.12*a.Height && h<.68*a.Height;
             });
             view.SetAtlas(AtlasLayer.Relief);
-            view.FocusAtlas(arc.Middle,CityStream.LoadAltitude+100,arc.Right.Cross(arc.Middle));
+            // The two half decks can leave the middle of the right of way
+            // completely open. Sample the same actual track in both cuts.
+            var target=arc.IsRail ? arc.Rail(arc.Length*.5,1).Point().Unit : arc.Middle;
+            view.FocusAtlas(target,12100,arc.Right.Cross(target));
             view.Zoom(.2f);
             try
             {
@@ -70,6 +73,15 @@ internal static class BridgeWalkCheck
                     string label=sign==1 ? "day" : "night";
                     sun.localRotation=Quaternion.LookRotation(-sign*(arc.Middle+arc.Right*.45).Float,arc.Right.Float);
                     view.SetAltitudeMeters(CityStream.LoadAltitude+100);
+                    var watch=System.Diagnostics.Stopwatch.StartNew();
+                    var camera=view.GetComponent<Camera>();
+                    do
+                    {
+                        camera.Render();
+                        System.Threading.Thread.Sleep(8);
+                    }
+                    while(view.HorizonRange<10000 && watch.Elapsed.TotalSeconds<12);
+                    Require(view.HorizonRange>=10000,"Coarse bridge geometry did not arrive");
                     var distant=Capture(view,$"approach-{tier}-{label}");
                     Require(view.Flight==null && (sign==1 ? distant.r>.36f : distant.grayscale<.16f),
                         $"Tier {tier} incorrect {label} illumination: {distant}");

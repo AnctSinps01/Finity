@@ -59,14 +59,7 @@ Shader "Finity/ParcelMass"
                 float height = dot(w,float3(s.height,s.aHeight,s.bHeight));
                 p += up*(sag+height);
                 o.world = mul(unity_ObjectToWorld, float4(p,1)).xyz;
-                // GrowthPlanner allows roofs up to 1.25 times local height.
-                // Cover that extra rise during the handoff, without pulling
-                // low districts kilometres in front of the viaducts.
-                float3 eye = _WorldSpaceCameraPos-o.world;
-                float bias=min(.55,(.25*height+1)/max(1,eye.y));
-                bias*=smoothstep(3200,7000,_WorldSpaceCameraPos.y)*step(.00001,_CityDetail);
-                bias*=1-smoothstep(3800,4400,length(eye.xz));
-                o.clip = UnityWorldToClipPos(lerp(o.world,_WorldSpaceCameraPos,bias));
+                o.clip = UnityWorldToClipPos(o.world);
                 o.normal = UnityObjectToWorldNormal(up);
                 o.planet = mul((float3x3)_ParcelToPlanet,up);
                 float2 edges = ((s.edgesAndUse >> uint2(0,8)) & 255u)/255.0;
@@ -156,8 +149,16 @@ Shader "Finity/ParcelMass"
             float4 Frag(Output i, out float depth : SV_Depth) : SV_Target
             {
                 float3 d = i.world - _WorldSpaceCameraPos;
-                float opacity=1-CityDetailWeight(d);
-                clip(opacity-.0001);
+                // Geometry owns the entire visible street, including real gaps.
+                // Only the remote silhouette uses the continuous envelope.
+                float range = max(.001,length(d));
+                // The last tier becomes subpixel sooner when looking from
+                // space. Filter the two distant representations only there.
+                float outer=_HorizonRange;
+                float filterWidth=outer*lerp(.12,.54,smoothstep(18000,88000,_WorldSpaceCameraPos.y));
+                float start=max(6000*_CityDetail,outer-filterWidth);
+                clip(range-start);
+                float opacity=outer>start ? smoothstep(start,outer,range) : 1;
                 float3 n = normalize(i.normal);
                 float density=saturate(i.meta.y);
                 float footprint=max(length(ddx(i.street)),length(ddy(i.street)));
@@ -171,13 +172,19 @@ Shader "Finity/ParcelMass"
                 float3 albedo=i.tint.rgb*tint*lerp(.76,1.08,density)*pattern;
                 float seam=1-pattern;
 
-                float range = max(.001,length(d));
                 float orbital = smoothstep(200000,1900000,range);
                 if (orbital>0)
                     albedo = lerp(albedo,RegionalColor(i.planet),orbital);
-                depth = i.clip.z;
-                if(range>=100000 || _CityDetail<=0) depth=OrbitalDepth(i.clip,i.meta.x,d);
-                float shadow = _CityDetail>.001 ? lerp(1,CitySun(i.world+3*n),_CityDetail) : 1;
+                depth=OrbitalDepth(i.clip,i.meta.x,d);
+                if(outer>0 && range<outer+4000 && range>45000)
+                {
+                    // Resolve over both exposed rock and the highest rows.
+                    // The actual atmospheric path still ends at the surface.
+                    float3 unused=d;
+                    float cap=OrbitalDepth(i.clip,4500,unused);
+                    depth=lerp(cap,depth,smoothstep(outer,outer+4000,range));
+                }
+                float shadow = 1;
                 float3 color = albedo*Daylight(_WorldSpaceCameraPos+d,n,shadow);
                 if (_ShowUses > 0.5)
                     color = BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow)*(1-.12*seam);

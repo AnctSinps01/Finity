@@ -77,6 +77,34 @@ internal static class AtmosphereCheck
             float night=Bottom();
             Require(day>.18f && night>.005f && night<day*.38f,"City did not follow daylight");
             Debug.Log($"[Sky] limb={blue:F3} sun={disc:F3} occulted={hidden:F3} city={day:F3}/{night:F3}");
+            // Keep the editor event loop out of the measurement. Only submit
+            // camera work while the independent planning task fills the cut.
+            view.SetAltitudeMeters(10000);
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                camera.Render();
+                System.Threading.Thread.Sleep(8);
+            }
+            while(view.HorizonRange<120000 && clock.Elapsed.TotalSeconds<40);
+            Require(view.Flight==null && view.HorizonRange>=120000,"Horizon did not replace the detail disc");
+            Require(view.HorizonGroups>0 && view.HorizonBuildings>view.HorizonGroups &&
+                view.HorizonRows>0 && view.HorizonDecks>0 && view.HorizonSpans>0,"Missing city hierarchy");
+            Capture("ten-oblique",10000,-26,24,55);
+            int oblique=view.ReadVisibleBlocks();
+            Capture("ten-nadir",10000,-90,24,55);
+            int nadir=view.ReadVisibleBlocks();
+            Require(oblique>nadir && nadir>0,"Frustum selection did not follow camera pitch");
+            Capture("terraces",40000,-43,36,55);
+            Require(view.ReadVisibleBlocks()>0,"Terrace-only cut is empty");
+            Capture("high-orbit",100000,-45,45,55);
+            Capture("approach",3000,-12,35,80);
+            Require(view.Flight!=null && view.ReadVisibleBlocks()>0,"No overlap of detailed and distant streets");
+            Debug.Log($"[Horizon] groups={view.HorizonGroups} originals={view.HorizonBuildings} decks={view.HorizonDecks} rows={view.HorizonRows} beams={view.HorizonSpans} oblique={oblique} down={nadir}");
+            view.SetAltitudeMeters(380000);
+            camera.Render();
+            Require(view.ReadVisibleBlocks()==0 && Shader.GetGlobalFloat("_HorizonRange")==0,
+                "Horizon leaked into orbit");
         }
         finally
         {

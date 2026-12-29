@@ -10,6 +10,8 @@ namespace FinityDemo
     public class BridgeStream : IDisposable
     {
         public const double Reach=2600;
+        const double FlightReach=4400;
+        internal float ResidentDeck => chunks.Count==0 ? 0 : (float)(flightView ? FlightReach : Reach)-350;
         readonly BridgeAtlas atlas;
         readonly PlanetSpace space;
         readonly Material planet, concrete;
@@ -65,7 +67,7 @@ namespace FinityDemo
             if(live && flightView==flight && (surface-last).LengthSquared<80*80 &&
                 Math.Abs(altitude-lastAltitude)<120) return;
             flightView=flight;
-            double reach=flight ? CityStream.Reach : Reach;
+            double reach=flight ? FlightReach : Reach;
             live=true;
             last=surface;
             lastAltitude=altitude;
@@ -112,7 +114,7 @@ namespace FinityDemo
             planet.SetFloat("_BridgeAir",air);
             concrete.SetFloat("_BridgeAir",air);
             // Keep the analytic deck out of the gaps between resident tracks.
-            planet.SetFloat("_BridgeCutoff",chunks.Count==0 ? 0 : (float)reach-350);
+            planet.SetFloat("_BridgeCutoff",ResidentDeck);
             if(chunks.Count==0 && shadow.IsCreated()) shadow.Release();
             lightOrigin=default;
         }
@@ -122,7 +124,7 @@ namespace FinityDemo
         {
             double trim=arc.TrimAt(start);
             double distance=(unit-(start ? arc.Start : arc.End)).Length*arc.Radius-trim-arc.Width*0.5;
-            if(distance>(flightView ? CityStream.Reach : Reach)) return distance;
+            if(distance>(flightView ? FlightReach : Reach)) return distance;
             int count=Math.Min(arc.Count,(int)Math.Ceiling(trim/arc.Span));
             for(int i=0;i<count;i++) wanted.Add((arc,start ? i : arc.Count-1-i));
             return distance;

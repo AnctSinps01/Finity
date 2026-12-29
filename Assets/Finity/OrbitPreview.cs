@@ -103,6 +103,16 @@ namespace FinityDemo
         Transform proxy;
         Light sun;
         PlanetAtmosphere atmosphere;
+        CityHorizon horizon;
+        public float HorizonRange => horizon?.Range ?? 0;
+        public int HorizonGroups => horizon?.Groups ?? 0;
+        public int HorizonRows => horizon?.Rows ?? 0;
+        public int HorizonBuildings => horizon?.Buildings ?? 0;
+        public int HorizonDecks => horizon?.Decks ?? 0;
+        public int HorizonSpans => horizon?.Spans ?? 0;
+#if UNITY_EDITOR
+        public int ReadVisibleBlocks() => horizon?.ReadVisibleCount() ?? 0;
+#endif
         PlanetVector lightFrameOrigin;
 
         void Awake()
@@ -233,12 +243,17 @@ namespace FinityDemo
             // Even a large scroll must populate the column before descending
             // through it. Apply any remaining zoom relative to the first roof.
             const double entry=CityStream.LoadAltitude;
+            if(Atlas?.InRelief==true && wheel>0 && AltitudeMeters*factor<12000)
+            {
+                factor*=AltitudeMeters/12000;
+                EnterCityFromRelief(Normal,12000);
+                bed=LocalBed();
+            }
             if(Flight==null && wheel>0 && AltitudeMeters*factor<entry &&
-                (Atlas?.InRelief==true || (content is PlayWorld && movementMode && AltitudeMeters>=entry)))
+                content is PlayWorld && movementMode && AltitudeMeters>=entry)
             {
                 factor*=AltitudeMeters/entry;
-                if(Atlas?.InRelief==true) EnterCityFromRelief(Normal,entry);
-                else SetAltitudeMeters(entry);
+                SetAltitudeMeters(entry);
                 bed=LocalBed();
             }
             if(Flight!=null)
@@ -364,6 +379,8 @@ namespace FinityDemo
                 if (world == null) throw new InvalidOperationException("Ground partition is not ready");
                 SetMovementMode(true);
                 movementPitchDegrees = -12;
+                if(content is PlayWorld && AltitudeMeters>CityStream.LoadAltitude)
+                    SetAltitudeMeters(CityStream.LoadAltitude);
                 // Select the first solid surface below the eye. This also
                 // handles negative elevations and covered streets.
                 double level=0;
@@ -450,7 +467,9 @@ namespace FinityDemo
             if (length == 0) return;
             var direction = (radial.Cross(heading) * x + heading * z).Unit;
             double clearance=AltitudeMeters-LocalBed();
-            double speed=Flight!=null ? FlightSpeed : Math.Max(MinHeight,clearance)*MovementSpeedPerAltitude;
+            // Keep flight controls independent of single-building residency.
+            double speed=content is PlayWorld && AltitudeMeters<=12000 ? FlightSpeed :
+                Math.Max(MinHeight,clearance)*MovementSpeedPerAltitude;
             double distance = speed * deltaTime * Math.Min(1, length);
             double angle = distance / (PlanetDetail.EarthRadiusMeters + AltitudeMeters);
             double sin = Math.Sin(angle), cos = Math.Cos(angle);
@@ -671,6 +690,22 @@ namespace FinityDemo
             Shader.SetGlobalFloat("_PlanetAmbientLight", 0.08f);
         }
 
+        void OnPreCull()
+        {
+            var world=SphericalRoadNetwork.Instance;
+            if(!Application.isPlaying || world==null || !world.Administration.IsCompletedSuccessfully ||
+                InTest || AltitudeMeters<0 || AltitudeMeters>HorizonPlan.RowRange ||
+                (Mapping ? !Atlas.InRelief : content is not PlayWorld))
+            {
+                horizon?.Dispose();
+                horizon=null;
+                return;
+            }
+            horizon ??= new CityHorizon(viewCamera,world);
+            horizon.Prepare(Space.Frame,Flight!=null,Mapping ? Atlas.ReliefUsesEnabled :
+                ((PlayWorld)content).UsesEnabled,Viaducts?.ResidentDeck ?? 0);
+        }
+
         void OnRenderImage(RenderTexture source,RenderTexture target)
         {
             // Validation passes encode cell IDs or coverage in colour.
@@ -684,6 +719,8 @@ namespace FinityDemo
 
         void OnDisable()
         {
+            horizon?.Dispose();
+            horizon=null;
             atmosphere?.Dispose();
             atmosphere=null;
             Atlas?.Dispose();

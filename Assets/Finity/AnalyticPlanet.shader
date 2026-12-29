@@ -232,7 +232,7 @@ Shader "Finity/AnalyticPlanet"
                 float3 sx=ddx(shellOffset),sy=ddy(shellOffset);
                 float horizontal=length(cross(rayLocal,_PlanetRadialView))*shellDistance;
                 if(!hit || ((_TransportTierMask&(1<<layer))==0) || (groundHit&&shellDistance>=groundDistance)
-                    || (_AuditTransport==0 && horizontal<_BridgeCutoff))
+                    || (_AuditTransport==0 && (horizontal<_BridgeCutoff || shellDistance<_HorizonDeck)))
                 {shellDistance=-1;return 0;}
                 float3 band=TransportTierCoverage(basis,shellOffset,sx,sy,layer+1,
                     _EarthRadiusMeters+_TransportRoadHeightsMeters[layer],width);
@@ -337,7 +337,7 @@ Shader "Finity/AnalyticPlanet"
                 if(groundHit && physical)
                 {
                     float3 p=_WorldSpaceCameraPos+ray*groundDistance;
-                    float shadow=_CityDetail>.001 ? lerp(1,CitySun(p),_CityDetail) : 1;
+                    float shadow=CitySun(p);
                     color=float3(.42,.41,.38)*Daylight(p,normalize(AirPoint(p)),shadow);
                 }
                 else if(groundHit && _BridgeAir>0 && _PlanMode==0)

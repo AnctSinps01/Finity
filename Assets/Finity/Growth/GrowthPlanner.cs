@@ -433,7 +433,7 @@ namespace Finity.Growth
                 var box=new Box(x,y,lot.Z,x+b.Width,y+b.Length,top);
                 int id=items.Count;
                 int[] supports=lot.Support<0 ? Array.Empty<int>() : new[]{lot.Support};
-                items.Add(new Volume(id,Part.Building,box,group,k,supports,use));
+                items.Add(new Volume(id,Part.Building,box,group,k,supports,use,b.Size));
                 roof?.Buildings.Add(id);
             }
         }

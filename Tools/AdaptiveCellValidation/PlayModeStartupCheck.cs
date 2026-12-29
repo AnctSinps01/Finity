@@ -170,14 +170,14 @@ public static class PlayModeStartupCheck
                 Emit($"Flying high city. parcels={city.Count} pairs={city.Projects} blocks={city.Buildings} shared decks={city.CrossDecks} bridges={city.Bridges} farVolumes={view.Masses?.VisibleParcels ?? 0} ms={timer.ElapsedMilliseconds}");
                 if(city.CrossDecks==0 || view.Mapping || !view.MovementMode || view.Masses==null || view.Masses.OverlapsAny(city))
                     throw new Exception("Missing shared city or invalid parcel mass handoff");
-                // Verify continuous climb past 12 km and return into near-field buildings.
+                // Crossing the batch and row thresholds must release and restore physics.
                 double homeAlt=view.AltitudeMeters;
                 view.SetAltitudeMeters(42000);
                 if(view.Flight!=null || view.Masses==null || view.Masses.VisibleParcels==0)
-                    throw new Exception("Continuous climb past 12 km failed to hand over to parcel volumes");
+                    throw new Exception("Climb into the terrace layer retained individual buildings");
                 view.SetAltitudeMeters(homeAlt);
                 if(view.Flight==null || view.Flight.Buildings==0 || view.Masses.OverlapsAny(view.Flight))
-                    throw new Exception("Descent back below 12 km failed to restore real buildings");
+                    throw new Exception("Descent failed to restore real buildings");
             }
             if(step==20)
             {
@@ -241,17 +241,17 @@ public static class PlayModeStartupCheck
             }
             if(step==29)
             {
-                if(view.Mapping || view.Flight==null || view.Masses.TransitionParcels==0 ||
+                if(view.Mapping || view.Flight!=null || view.Masses==null ||
                     view.Forward.Dot(axis)>-.999999999 || Shader.GetGlobalFloat("_CityDetail")>.01f)
-                    throw new Exception("Detail appeared abruptly or changed heading");
-                roof=view.Flight.SurfaceBelow(axis,view.AltitudeMeters,0);
-                if(roof<1) throw new Exception("No roof at housing pin");
-                view.Zoom(2);
+                    throw new Exception("Premature individual buildings or changed heading");
+                view.Zoom(4);
             }
             if(step==30)
             {
-                float factor=Shader.GetGlobalFloat("_CityDetail");
-                if(factor<=0 || factor>=1) throw new Exception("Missing transition");
+                if(view.Flight==null || view.Masses.TransitionParcels==0)
+                    throw new Exception("Missing individual buildings below 6 km");
+                roof=view.Flight.SurfaceBelow(axis,view.AltitudeMeters,0);
+                if(roof<1) throw new Exception("No roof at housing pin");
                 view.Zoom(80);
             }
             if(step==31)

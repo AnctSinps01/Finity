@@ -8,17 +8,21 @@
 
 **用途核对**　[UrbanSurvey](Assets/Finity/UrbanSurvey.cs) 随调查挑出八个代表点，按主用途权重排序，地上不足 400 米的按比例降权。飞行和试验区共用 [BuildingUseView](Assets/Finity/BuildingUseView.cs)，顶点色 alpha 的 0 到 7 对应 Volume.PrimaryUse，开关只改材质。用途已影响生长规则与楼群分配，专用设施形态和运行系统还没做。
 
-**连续城区**　[CityGrid](Assets/Finity/CityGrid.cs) 按 L9 分区确定独立街网与裁边，典型跨度约 5.5 公里，L11 仅负责加载与跨界统计。避免重新按细地块共边旋转。每排 256 米，四排组成一个 1.6 × 1.024 公里的生成单元。[CityFrontage](Assets/Finity/CityFrontage.cs) 生成楼群、平台与连桥，桥头预留 12 米。[CityStream](Assets/Finity/CityStream.cs) 在 4.4 公里水平半径附近按引用加载和释放。[CityFlight](Assets/Finity/CityFlight.cs) 保留实际高架与铁路。飞行没有碰撞。步行时用同一批网格提供附近楼体、平台与桥的碰撞。
+**连续城区**　[CityGrid](Assets/Finity/CityGrid.cs) 按 L9 分区确定独立街网与裁边，典型跨度约 5.5 公里，L11 仅负责加载与跨界统计。避免重新按细地块共边旋转。每排 256 米，四排组成一个 1.6 × 1.024 公里的生成单元。[CityFrontage](Assets/Finity/CityFrontage.cs) 生成楼群、平台与连桥，桥头预留 12 米。[CityStream](Assets/Finity/CityStream.cs) 在高度 6.2 公里以内按 L11 引用加载，水平预取半径 7.2 公里覆盖单元对角线和移动余量。按单元中心到相机的三维距离选取 6 公里内的单栋。[CityFlight](Assets/Finity/CityFlight.cs) 保留实际高架与铁路。飞行没有碰撞。步行时用同一批网格提供附近楼体、平台与桥的碰撞。
 
 **真实地下**　飞行时 **G** 选附近竖井，**Q/E** 下井和返回。开挖直接读取本地深度和矿区标志。CityFrontage.Excavations 保存生成单元里的空腔，ExcavationMesh 提取朝内的岩壁。地表模板和 GroundSurface 的碰撞裁剪共用井口。CityStream.Air 按列合并相连空腔。十公里剖面继续作为独立推演。
 
-**分层地块与连续曲面**　[ParcelHeights](Assets/Finity/ParcelHeights.cs) 将 24 米以上的体量分配给子块，在 L1–L15 保持父子地块建设高度按球面面积加权守恒。L1–L5 从 65,536 个 L5 地块向上汇总，更细各层按城镇核心、走廊、功能历史和街区批次分配。覆盖率、代表峰值与主用途另行估算。[ParcelMassStream](Assets/Finity/ParcelMassStream.cs) 在 **3D globe** 与飞行中渲染连续的球面城市轮廓，随投影面积从父块高度过渡到子块高度，拾取跟随显示高度。中远景到 L10，近场用 L11 扣除已加载街区，另绘过渡顶面。12 公里到 4.8 公里逐渐显露楼群，水平距离 3–4.25 公里内逐渐退回曲面。远处的屋顶纹理仅示意街区方向。**U** 同步切换八类用途着色。
+**分层地块与连续曲面**　[ParcelHeights](Assets/Finity/ParcelHeights.cs) 将 24 米以上的体量分配给子块，在 L1–L15 保持父子地块建设高度按球面面积加权守恒。L1–L5 从 65,536 个 L5 地块向上汇总，更细各层按城镇核心、走廊、功能历史和街区批次分配。覆盖率、代表峰值与主用途另行估算。[ParcelMassStream](Assets/Finity/ParcelMassStream.cs) 在 **3D globe** 与飞行中渲染连续的球面城市轮廓，随投影面积从父块高度过渡到子块高度，轨道拾取仍以连续曲面为基准。地块轮廓保留为超远景和流送中的后备。12 公里只负责球面到飞行的控制切换，快速下降时先加载脚下建筑再做落脚查询。**U** 同步切换八类用途着色。
+
+**街区远景**　[HorizonPlan](Assets/Finity/HorizonPlan.cs) 在后台复用 CityFrontage 的街排、空地、轨道预留与分层高度。以 14、42、126 公里三步填充缓存。组合小楼时按 GrowthPlanner 的原始批次类别判断，仅合并上下标高相同的完整 XS/S 批次，保留末代不同顶高、M/L 单体、全部平台与连桥。约 35 公里处按单元稳定错开 ±3 公里切换到街排和突出体量。街排只读取规划轮廓，远处高楼位置为近似值。高架按三层真实弧线和分轨断面采样短梁。中远景没有物理碰撞。
+
+**绘制**　[CityHorizon](Assets/Finity/CityHorizon.cs) 随主相机跨越地图和飞行，浮动原点切换只更新坐标变换。每盒 24 字节，另有单元坐标系与可见索引。[CityCull](Assets/Finity/Resources/CityCull.compute) 按斜距选层，分别筛选镜头内实例和场外投影物。用一个索引立方体间接实例绘制。城区共用 4096²、宽 86 公里的太阳高度图，近处叠加精细阴影。超过约 100 公里时逐渐接回球面，轨道向下看时提早过滤亚像素街排。
 
 **轨道渲染**　[CellProjection](Assets/Finity/CellProjection.cs) 为抬高的屋面预留视锥余量。[ParcelMassStream.Fans](Assets/Finity/ParcelMassStream.Fans.cs) 按大圆共边补齐不同层级的边界顶点，平均高度与覆盖率，将中心高度向边界平均值平滑 65%。取消封边侧墙，每个三角形上传 80 字节。[ParcelMass.shader](Assets/Finity/ParcelMass.shader) 与 CPU 拾取按插值高度求球面交点，按相对切点的位置选取近根或远根。显示高度与规划高度分开，规划值继续用于体量守恒。远距底色渐变到全球建设高度场。
 
 **晴空与日夜**　[球壳大气与太阳](ATMOSPHERE.md) 负责 Play 和 City globe 的光照、天空、空气透视及镜头辉光。Preview Sun 的局部朝向固定在行星坐标系中，初始住宅区在日侧。原点移动时先换算太阳方向，再更新城市阴影。独立演示与诊断图层有自己的照明需求。
 
-**高架交接**　[AnalyticPlanet.shader](Assets/Finity/AnalyticPlanet.shader) 用现有弧线距离估算轨床、路肩和中分带，与近场共用太阳和空气透视。细于半像素的带状覆盖不再覆盖整像素的城市深度。实体桥驻留后，飞行时在水平半径 4.05 公里内关闭解析桥面。分叉、弯道和立交的实际几何仍由近场模型负责。Play 检查分别在日侧和夜侧对照 12.1 与 11.9 公里处的三层桥面，输出在 BridgeReview。
+**高架交接**　[AnalyticPlanet.shader](Assets/Finity/AnalyticPlanet.shader) 用现有弧线距离估算轨床、路肩和中分带，与近场共用太阳和空气透视。细于半像素的带状覆盖不再覆盖整像素的城市深度。实体桥驻留后，飞行时在水平半径 4.05 公里内关闭解析桥面。分叉、弯道和立交的实际几何仍由近场模型负责。Play 检查分别在日侧和夜侧对照 6.3 与 6.1 公里处的三层桥面，输出在 BridgeReview。
 
 **对照样本**　**3D globe** 与实际漫游共用同一套 1:1 自适应地块曲面，拉近至 12 公里时保持俯视进入漫游。滚轮向下缩放在脚下首个可识别屋顶、平台、桥面或地表上方保留 3 米，**Q / E** 保持自由穿行。**3D model at pin** 查看 10 × 1.6 公里试验区，**Section** 从同一份计划切出地上与地下。**Deep works → Cut through pin** 对照深矿。十公里试验带和实际飞行使用同一套场和生长规律，各自有独立的用地边界与布局。
 
@@ -55,13 +59,18 @@
 | 高架 | [BridgeAtlas.cs](Assets/Finity/BridgeAtlas.cs) 与解析运输层共用全球 16,110 条无向弧。三岔口按同层端点连接。[BridgeStream.cs](Assets/Finity/BridgeStream.cs) 按弧和跨度独立加载约 2.6 公里内的桥体。[BridgeMesh.cs](Assets/Finity/BridgeMesh.cs) 同时生成渲染和碰撞网格，桥柱避开低层路带。每段独立锚定。 |
 | 检修塔 | [TransferPier.cs](Assets/Finity/TransferPier.cs) 从独立测试副本中选用三条运输弧，用最高层弧线上的里程和横向偏移定位。每层从平台向对应路段作垂线，在同侧护栏开口。[TransferMesh.cs](Assets/Finity/TransferMesh.cs) 生成楼梯、外圈坡道和桁架连廊。楼梯踏面可见，碰撞按连续斜面计算。塔体由桥网独立加载，按水平距离 3.6 公里和桥网自身高度阈值卸载。尚未推广为多塔选址算法。 |
 | 规划与产业 | [WorldPlan.cs](Assets/Finity/WorldPlan.cs) 由地图与演示工具按需创建。[IndustrialBelt.cs](Assets/Finity/IndustrialBelt.cs) 从真实轨道交叉处选址。[AtlasView.cs](Assets/Finity/AtlasView.cs) 管地图、选点、图层和图钉。[CitySection.cs](Assets/Finity/CitySection.cs) 管有符号标高和剖面。 |
-| 世界与演示 | [ResourceSurvey](Assets/Finity/ResourceSurvey.cs) 提供全球资源与历史输入。[ParcelHeights](Assets/Finity/ParcelHeights.cs) 与 [ParcelMassStream](Assets/Finity/ParcelMassStream.cs) 提供面积守恒的分层地块高度及太空至中远景的 1:1 连续曲面，[CityStream](Assets/Finity/CityStream.cs) 在 12 公里高度及 4.4 公里水平半径内按 L11 接管真实楼群。旧产业带、矿坑、[DistrictPlan](Assets/Finity/DistrictPlan.cs) 和年代切换只由调查与演示工具使用。 |
+| 世界与演示 | [ResourceSurvey](Assets/Finity/ResourceSurvey.cs) 提供全球资源与历史输入。[ParcelHeights](Assets/Finity/ParcelHeights.cs) 与 [ParcelMassStream](Assets/Finity/ParcelMassStream.cs) 提供面积守恒的分层地块高度及太空至中远景的 1:1 连续曲面，[CityStream](Assets/Finity/CityStream.cs) 和 CityHorizon 按斜距接管真实楼群与简化建筑。旧产业带、矿坑、[DistrictPlan](Assets/Finity/DistrictPlan.cs) 和年代切换只由调查与演示工具使用。 |
 | 铁路 | [RailAlignment.cs](Assets/Finity/RailAlignment.cs) 共享弯道拼接断面，标称半径 1800 和 1200 米。短边与锐角会缩小。真实桥网只给 F04 车站预留对应开口。 |
 | 地表和渲染 | 地面第 1–3 层为前缀，其余层保留查询和自适应调度。[CellSubdivision.cs](Assets/Finity/CellSubdivision.cs) 共用细分逻辑，[AdaptiveCellCache.cs](Assets/Finity/AdaptiveCellCache.cs) 按视野更新并上传。GPU 继续绘制解析地面及远处的混凝土色路带。[ConcreteViaduct.shader](Assets/Finity/ConcreteViaduct.shader) 与解析地面共用太阳、城市遮挡与球壳大气。旧红色遮罩仅在渲染诊断中开启。 |
 
 **继续守住的约束**　地块的边界沿大圆短弧连接，子分区受父域约束，能独立重建，边界尚未扣除路宽。上下层和坡道都由实际接触决定脚底高度。高架按运输弧寻址，目前一条弧最多登记一处检修塔开口。特别锐的夹角、极短弧和全部交叉处的支撑尚未逐一验证。上层存档只覆盖 F04 的实心楼面。
 
 ## 最新验证
+
+- `Build/Foundation-20261230-055301/` 十二项基础检查通过。更新阴影坐标和飞行速度后，`Build/Foundation-20261230-055741/` 重跑移动、光照、路网、城市四项通过。`Build/PlayStartup-20261230-055657/` 两轮真实 Play 启停通过，两次都从 380 公里滚轮降到 887.04 米屋顶，切步行后脚底标高 887.05 米。
+
+- 城市远景实拍在 `Build/PlayStartup-20261230-055657/SkyReview/`。住宅区上空 10 公里，1200 × 720，相机下俯 26° 时剔除后提交 297,848 个实例，垂直俯视 49,879 个。两者都没有单栋网格。含预取带的整片缓存里有 2,206,745 栋原始建筑，组团层含平台与连桥共 1,372,196 盒。只有同高小楼整批合并，实际缩减比例受街区和楼型影响。
+- 横飞计时在 `Build/Foundation-20261229-140352/HorizonReviewfixed.log`。D3D11 编辑器，1440 × 864，10 公里高度横飞 10.88 公里，200 帧逐帧同步读回间接绘制计数，斜距覆盖始终 120 公里。阴影固定在缓存坐标系中后，中位耗时 21.33 毫秒，P95 为 22.51 毫秒，最大 63.27 毫秒。冷启动约 0.30 秒接入首片街区，1.74 秒接入组团范围，3.67 秒补齐全景。跨区更新时仍有整批上传开销，后续可按 L9 分页增量上传。测量包含编辑器和 GPU 等待，仅供同机对比。
 
 - `Build/Foundation-20261230-005158/` 十二项通过。UrbanCheck 采样地上最低 24 米，均值地上 400.24 米、地下 99.76 米，L1–L15 父子守恒。跨共边相距 2 厘米的采样点最大高度差 6.7 毫米。
 - `Build/PlayStartup-20261230-005244/` 两轮 Play 通过。SkyReview 里有 88、180、380 公里斜视、太阳遮挡及同一城区昼夜对照图。测试临时调整太阳方位，按画面下部取样，日夜平均灰度为 0.441 和 0.063。BridgeReview 覆盖三层高架的日夜交接。纯地面长距离步行用隔离铁路场景避开建筑，真实城区、地下与桥面仍分别检查。

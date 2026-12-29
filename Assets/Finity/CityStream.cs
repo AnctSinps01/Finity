@@ -10,8 +10,10 @@ namespace FinityDemo
     // NearField publishes new subscribers before retiring the previous ones.
     public sealed class CityStream : IDisposable
     {
-        public const double Reach=4400;
-        public const double LoadAltitude=12000;
+        public const double DetailDistance=6000;
+        // Include a tile diagonal and the movement hysteresis at district edges.
+        public const double Reach=DetailDistance+1200;
+        public const double LoadAltitude=DetailDistance+200;
         readonly SphericalRoadNetwork world;
         readonly UrbanSurvey cities;
         readonly PlanetSpace space;
@@ -64,6 +66,7 @@ namespace FinityDemo
             public int Users;
             public CityFrontage Plan;
             public Mesh Mesh,Rock,Aperture;
+            public MeshRenderer Exterior;
             public GameObject Interior;
             public PlanetAnchor Anchor;
             public MeshCollider Collider,RockCollider;
@@ -110,7 +113,8 @@ namespace FinityDemo
                 if(c.Mesh!=null)
                 {
                     go.AddComponent<MeshFilter>().sharedMesh=c.Mesh;
-                    go.AddComponent<MeshRenderer>().sharedMaterial=concrete;
+                    c.Exterior=go.AddComponent<MeshRenderer>();
+                    c.Exterior.sharedMaterial=concrete;
                 }
                 if(c.Rock!=null)
                 {
@@ -251,6 +255,14 @@ namespace FinityDemo
         public void Follow(PlanetVector position)
         {
             area.Follow(position);
+            foreach(var c in shared.Values)
+            {
+                if(c.Exterior==null) continue;
+                bool visible=(c.Plan.Frame.Origin-position).LengthSquared<DetailDistance*DetailDistance;
+                if(c.Exterior.enabled==visible) continue;
+                c.Exterior.enabled=visible;
+                dirty=true;
+            }
             var light=(Vector3)Shader.GetGlobalVector("_AirSun");
             if(!dirty && shadow.IsCreated() && (space.Frame.Origin-shadowOrigin).LengthSquared==0 &&
                 (shadowLight-light).sqrMagnitude<1e-8f) return;
@@ -262,7 +274,7 @@ namespace FinityDemo
             cmd.SetRenderTarget(shadow);
             cmd.ClearRenderTarget(false,true,Color.black);
             foreach(var c in shared.Values)
-                if(c.Mesh!=null) cmd.DrawMesh(c.Mesh,c.Anchor.transform.localToWorldMatrix,concrete,0,1);
+                if(c.Exterior!=null && c.Exterior.enabled) cmd.DrawMesh(c.Mesh,c.Anchor.transform.localToWorldMatrix,concrete,0,1);
             Graphics.ExecuteCommandBuffer(cmd);
             Shader.SetGlobalTexture("_CitySunHeights",shadow);
         }

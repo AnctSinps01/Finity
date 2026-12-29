@@ -85,7 +85,15 @@ namespace FinityDemo
             }
         }
 
+        internal readonly IReadOnlyList<(int left,int end,int y,bool reserved)> Rows;
+
         public CityFrontage(SphericalRoadNetwork world,UrbanSurvey cities,CityGrid grid,int column,int band)
+            : this(world.Cells,cities,grid,column,band,world.Bridges.Arcs,false) { }
+
+        // The horizon can stop after laying out the street. No excavation,
+        // support graph or L11 crossing survey is needed for a row outline.
+        internal CityFrontage(PlanetCells cells,UrbanSurvey cities,CityGrid grid,int column,int band,
+            IReadOnlyList<BridgeArc> candidates,bool outlineOnly)
         {
             Grid=grid; Column=column; Band=band;
             int cx=column*CityGrid.Width+CityGrid.Width/2,cy=band*CityGrid.Length+CityGrid.Length/2;
@@ -101,7 +109,7 @@ namespace FinityDemo
             Parts=Array.Empty<Volume>();
             const int width=RowWidth;
             var tracks=new List<BridgeArc>();
-            foreach(var arc in world.Bridges.Arcs)
+            foreach(var arc in candidates)
                 if(arc.Nearby(Frame.Up,1100+BridgeArc.TurnLimit+500,out _)) tracks.Add(arc);
 
             var rows=new List<(int left,int end,int y,bool reserved)>();
@@ -126,10 +134,12 @@ namespace FinityDemo
                 }
                 else Place(left,end,y);
             }
-            Profile=cities.ParcelProfile(world.Cells,sample,salt);
-            if(rows.Count==0 || (Profile.Height<1 && Profile.Depth<12)) return;
+            if(outlineOnly) Rows=rows;
+            if(rows.Count==0 && outlineOnly) return;
+            Profile=cities.ParcelProfile(cells,sample,salt);
+            if(outlineOnly || rows.Count==0 || (Profile.Height<1 && Profile.Depth<12)) return;
             Parts=GrowthPlanner.BuildSurface(Profile,width,rows,out Excavations);
-            FindEdges(world.Cells,cx,cy);
+            FindEdges(cells,cx,cy);
             foreach(var v in Parts)
             {
                 if(!Crosses(v.Bounds,out _)) continue;
