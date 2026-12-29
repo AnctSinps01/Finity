@@ -24,7 +24,8 @@ namespace FinityDemo
         public bool ReturnToFooting(string token)
         {
             var world=SphericalRoadNetwork.Instance;
-            var d=world.Districts.All[1];
+            BeginTest(DemoKind.District);
+            var d=Samples.Districts.All[1];
             bool Invalid()
             {
                 StartCityWalk();

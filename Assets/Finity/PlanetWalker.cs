@@ -17,14 +17,14 @@ namespace FinityDemo
         readonly CharacterController body;
         float verticalSpeed;
 
-        public PlanetWalker(PlanetCells cells, PlanetSpace space, PlanetVector position, double spawnHeight=0)
+        public PlanetWalker(PlanetCells cells, PlanetSpace space, PlanetVector position, double spawnHeight=0,Func<PlanetCell,bool> ground=null,CityStream city=null)
         {
             this.space = space;
             Feet = position.Unit*(PlanetDetail.EarthRadiusMeters+spawnHeight);
             space.Follow(Feet);
             const double radius=500, refresh=16;
             Stream = new NearField(cells,radius,refreshMeters:refresh);
-            Ground = new GroundSurface(cells,space,radius,refresh);
+            Ground = new GroundSurface(cells,space,radius,refresh,ground,city);
             Refresh();
             Physics.SyncTransforms();
 

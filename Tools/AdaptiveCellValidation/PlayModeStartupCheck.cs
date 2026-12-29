@@ -9,10 +9,10 @@ using UnityEngine;
 public static class PlayModeStartupCheck
 {
     const string Prefix = "FinityStartupCheck.";
-    static int readyFrame = -1, lastFrame = -1;
+    static int readyFrame = -1, lastFrame = -1, globeFrame = -1;
     static string lastStatus;
     static WalkingCheck walk;
-    static System.Collections.IEnumerator vertical,survey;
+    static System.Collections.IEnumerator survey;
     static readonly BindingFlags Flags = BindingFlags.NonPublic | BindingFlags.Instance;
     static PlayModeStartupCheck()
     {
@@ -63,9 +63,9 @@ public static class PlayModeStartupCheck
         Emit(state.ToString());
         if(state==PlayModeStateChange.EnteredPlayMode)
         {
-            readyFrame=-1; lastFrame=-1; lastStatus=null;
+            readyFrame=-1; lastFrame=-1; globeFrame=-1; lastStatus=null;
             walk=null;
-            vertical=survey=null;
+            survey=null;
             Application.runInBackground=true;
             EditorApplication.isPaused=false;
         }
@@ -89,6 +89,7 @@ public static class PlayModeStartupCheck
         int round=SessionState.GetInt(Prefix+"round",0);
         if(round==0)
         {
+            UndergroundCheck.Run(view);
             BridgeWalkCheck.Run(view);
             TransferWalkCheck.Run(view);
             DistrictWalkCheck.Run(view);
@@ -103,7 +104,7 @@ public static class PlayModeStartupCheck
         if(round==0) SessionState.SetString(Prefix+"atlas",sig);
         else if(SessionState.GetString(Prefix+"atlas","")!=sig) throw new Exception("Atlas changed after Play reload");
         Directory.CreateDirectory("AtlasReview");
-        for(int step=0;step<11;step++)
+        for(int step=0;step<27;step++)
         {
             if(step==0) view.SetAltitudeMeters(11100000);
             if(step==1) atlas.Overview();
@@ -120,14 +121,90 @@ public static class PlayModeStartupCheck
             }
             if(step==9 && !atlas.FindMerger()) throw new Exception("Administrative example missing");
             if(step==10) atlas.OpenBorders(Finity.Planning.Division.Town);
+            if(step==11)
+            {
+                view.SetAtlas(FinityDemo.AtlasLayer.Zoning);
+                view.SetAltitudeMeters(9000000);
+            }
+            if(step==12) view.SetAtlas(FinityDemo.AtlasLayer.Combined);
+            if(step==13) { atlas.VisitCity(false); atlas.OpenModel(); }
+            if(step==14) atlas.OpenModel(true);
+            if(step==15) { atlas.VisitCity(true); atlas.OpenModel(true); }
+            if(step==16) atlas.OpenModel();
+            if(step==17)
+            {
+                view.SetAtlas(FinityDemo.AtlasLayer.Relief);
+                view.SetAltitudeMeters(8900000);
+                if(!atlas.Pick(new Vector2(.5f,.5f)) || atlas.Selection.Dot(view.Normal)<.999999)
+                    throw new Exception("Centre pick missed relief");
+            }
+            if(step==18) { view.SetAltitudeMeters(1250000); atlas.Pick(new Vector2(.59f,.37f)); }
+            if(step==19)
+            {
+                atlas.VisitCity(false);
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                view.FlyCity(atlas.Selection);
+                var city=view.Flight;
+                Emit($"Flying high city. parcels={city.Count} pairs={city.Projects} blocks={city.Buildings} shared decks={city.CrossDecks} bridges={city.Bridges} ms={timer.ElapsedMilliseconds}");
+                if(city.CrossDecks==0 || view.Mapping || !view.MovementMode) throw new Exception("Missing shared city");
+            }
+            if(step==20)
+            {
+                var network=FinityDemo.SphericalRoadNetwork.Instance;
+                var start=network.Cells.GetCellId(view.Normal,FinityDemo.CityFrontage.Level);
+                int crossings=0;
+                for(int i=0;i<40;i++)
+                {
+                    view.MoveOnSurface(Vector2.up,.22);
+                    view.SetAltitudeMeters(view.AltitudeMeters);
+                    var next=network.Cells.GetCellId(view.Normal,FinityDemo.CityFrontage.Level);
+                    if(start!=next) crossings++;
+                    start=next;
+                    if(i%5==0) yield return null;
+                }
+                Emit($"City flight crossed {crossings} parcels. loaded={view.Flight.Loads} retained={view.Flight.Projects}");
+                if(crossings<1 || view.Flight.Loads<=view.Flight.Projects) throw new Exception("No city streaming");
+                if(!view.VisitCityBridge()) throw new Exception("No bridge camera");
+            }
+            if(step==21 || step==22)
+            {
+                view.SetAtlas(FinityDemo.AtlasLayer.Zoning);
+                if(view.Flight!=null) throw new Exception("Leaked city");
+                if(step==21) atlas.VisitCity(true);
+                else atlas.VisitUse(1);
+                view.FlyCity(atlas.Selection);
+            }
+            if(step==23)
+            {
+                view.Flight.Uses.Toggle();
+                if(!view.Flight.Uses.Enabled || view.Flight.Uses.Count(1)==0) throw new Exception("Missing industrial buildings");
+            }
+            if(step==24)
+            {
+                view.SetAtlas(FinityDemo.AtlasLayer.Zoning);
+                atlas.VisitUse(0);
+                atlas.OpenModel();
+                atlas.CityModel.ToggleUses();
+                if(!atlas.CityModel.Uses.Enabled || atlas.CityModel.Uses.Count(0)==0) throw new Exception("Missing housing");
+            }
+            if(step==25)
+            {
+                view.FlyCity(atlas.Selection);
+                view.ApplyMovementLook(new Vector2(0,-500));
+                view.SetAltitudeMeters(4200);
+            }
+            if(step==26) view.CityOverview();
+            if(step>=13 && step<=16 && (atlas.CityModel==null || atlas.CityModel.Buildings<1))
+                throw new Exception("Missing massing model at selected pin");
             for(int i=0;i<3;i++) yield return null;
             if(!Application.isBatchMode && round==0)
                 ScreenCapture.CaptureScreenshot($"AtlasReview/screen-{step}.png");
             for(int i=0;i<3;i++) yield return null;
         }
-        if(view.Walker!=null || view.Viaducts.Count!=0) throw new Exception("Physical scene retained in atlas");
+        view.SetAtlas(FinityDemo.AtlasLayer.Zoning);
+        if(view.Walker!=null || view.Viaducts!=null || view.Flight!=null) throw new Exception("Physical scene retained in atlas");
         view.SetAtlas(FinityDemo.AtlasLayer.Off);
-        if(view.Mapping || atlas.Growth!=null) throw new Exception("Failed to leave atlas");
+        if(view.Mapping || atlas.Growth!=null || atlas.CityModel!=null) throw new Exception("Failed to leave atlas");
         Emit($"Atlas survey, belt and two cuts OK {sig}");
     }
 
@@ -152,6 +229,64 @@ public static class PlayModeStartupCheck
         var cameraObject=GameObject.Find("Orbit Camera");
         var controllerType=assembly.GetType("FinityDemo.OrbitPreviewController");
         var controller=cameraObject.GetComponent(controllerType);
+        var preview=(FinityDemo.OrbitPreviewController)controller;
+        if(globeFrame<0)
+        {
+            if(preview.Flight==null) return;
+            if(preview.Mapping || preview.ToolsOpen || preview.District!=null || preview.InTest ||
+                preview.Flight.Buildings==0 || preview.Viaducts==null)
+            { Emit("Expected only the live world on startup"); Finish(false); return; }
+            globeFrame=lastFrame;
+            Emit($"Procedural city only at frame {globeFrame}");
+        }
+        int dt=lastFrame-globeFrame;
+        if(dt<16)
+        {
+            try
+            {
+                if(dt==3 && !Application.isBatchMode && SessionState.GetInt(Prefix+"round",0)==0)
+                {
+                    Directory.CreateDirectory("AtlasReview");
+                    ScreenCapture.CaptureScreenshot("AtlasReview/start.png");
+                }
+                if(dt==5) preview.ToggleTools();
+                if(dt==7 && !Application.isBatchMode && SessionState.GetInt(Prefix+"round",0)==0)
+                    ScreenCapture.CaptureScreenshot("AtlasReview/tools.png");
+                if(dt==9)
+                {
+                    if(!preview.ToolsOpen) throw new Exception("Missing tools");
+                    var eye=preview.PositionMeters;
+                    preview.SetAtlas(FinityDemo.AtlasLayer.Relief);
+                    if(preview.Atlas?.InRelief!=true || preview.Flight!=null) throw new Exception("Failed to open atlas");
+                    preview.ToggleTools();
+                    if(preview.Flight==null || preview.Mapping || (preview.PositionMeters-eye).Length>.01)
+                        throw new Exception("Map lost world position");
+                }
+                if(dt==11)
+                {
+                    var eye=preview.PositionMeters;
+                    preview.ToggleTools();
+                    preview.VisitTransfer(true);
+                    if(preview.TestTower==null || preview.TowerCollider==null || preview.Flight!=null)
+                        throw new Exception("Tower fixture leaked into world");
+                    preview.LeaveTest();
+                    if(preview.TestTower!=null || preview.TowerCollider!=null || preview.Flight==null ||
+                        (preview.PositionMeters-eye).Length>.01) throw new Exception("Failed to leave tower test");
+                    preview.VisitDistrict(1);
+                    if(!preview.InTest || preview.District?.Current?.Sample!=1 || preview.Flight!=null)
+                        throw new Exception("Station fixture leaked into city");
+                    preview.LeaveTest();
+                    if(preview.District!=null || preview.Flight==null || (preview.PositionMeters-eye).Length>.01)
+                        throw new Exception("Station exit lost the world");
+                    Emit("Tower and station isolated. Both returned to the city");
+                    preview.SetMovementMode(false);
+                    Emit("World menu and atlas round trip OK");
+                }
+            }
+            catch(Exception e) { Debug.LogException(e); Finish(false); }
+            readyFrame=lastFrame;
+            return;
+        }
         int elapsed=lastFrame-readyFrame;
         if(elapsed>=10 && elapsed<90)
         {
@@ -173,19 +308,13 @@ public static class PlayModeStartupCheck
         {
             try
             {
-                if(vertical==null)
+                if(survey==null)
                 {
                     var view=(FinityDemo.OrbitPreviewController)controller;
                     int round=SessionState.GetInt(Prefix+"round",0);
                     walk ??= new WalkingCheck(view,round);
                     if(!walk.Advance())return;
                     Emit("Walked across root boundaries and rebuilt home mesh");
-                    vertical=new VerticalWalkCheck(view,round).Run();
-                }
-                if(vertical.MoveNext())return;
-                if(survey==null)
-                {
-                    Emit("Climbed and descended across a root boundary, verified lower passage and reload");
                     survey=AtlasFrames((FinityDemo.OrbitPreviewController)controller);
                 }
                 if(survey.MoveNext())return;

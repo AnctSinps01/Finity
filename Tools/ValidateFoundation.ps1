@@ -1,7 +1,7 @@
 param(
     [string]$Unity = 'D:\Program Files\Unity\Hub\6000.3.6f1\Editor\Unity.exe',
-    [ValidateSet('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation','AtlasCheck','GrowthCheck','AdministrationCheck')]
-    [string[]]$Checks = @('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation','AtlasCheck','GrowthCheck','AdministrationCheck')
+    [ValidateSet('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation','AtlasCheck','GrowthCheck','AdministrationCheck','UrbanCheck')]
+    [string[]]$Checks = @('NearFieldCheck','PlanetCellsCheck','MovementValidation','GridRenderCheck','LightingRenderCheck','AdaptiveValidation','LocalPrecisionCheck','FarViewValidation','AtlasCheck','GrowthCheck','AdministrationCheck','UrbanCheck')
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot

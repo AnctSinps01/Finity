@@ -53,6 +53,7 @@ public static class GrowthCheck
             var only=new double[8];
             only[f]=1;
             var study=GrowthPlanner.Build(new GrowthProfile(1200,0,f,only));
+            Require(study.Volumes.All(v=>v.Kind==Part.Building ? (int?)v.PrimaryUse==f : !v.PrimaryUse.HasValue),"Single-use assignment");
             Require(study.Measure(-1).RockRemoved==0 && Math.Abs(study.Measure(0).Coverage-study.Profile.Ground)<.02,"Single-use pressure");
             Audit(study);
         }

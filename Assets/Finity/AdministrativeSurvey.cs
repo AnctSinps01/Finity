@@ -13,10 +13,11 @@ namespace FinityDemo
         internal const int PlaneCount=(4096+16384)*6;
         internal readonly Color[] Pixels=new Color[PlaneCount+Count];
         public readonly AdministrativePlan Plan;
+        public readonly UrbanSurvey Cities;
         public readonly int SharedEdges, RailEdges;
         public readonly long Milliseconds;
 
-        public AdministrativeSurvey(PlanetCells cells,WorldPlan world,BridgeAtlas bridges)
+        public AdministrativeSurvey(PlanetCells cells,ResourceSurvey world,BridgeAtlas bridges)
         {
             var clock=System.Diagnostics.Stopwatch.StartNew();
             var crossings=new HashSet<(int,int)>();
@@ -59,6 +60,7 @@ namespace FinityDemo
                     q.Change.x,q.Geology.x,q.Geology.z);
             }
             Plan=new AdministrativePlan(world.Seed,land,contacts);
+            Cities=new UrbanSurvey(world,Plan,land,contacts);
             for(int level=0;level<4;level++) Encode((Division)level);
             Milliseconds=clock.ElapsedMilliseconds;
         }

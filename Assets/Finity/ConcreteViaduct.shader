@@ -6,6 +6,7 @@ Shader "Finity/ConcreteViaduct"
         CGINCLUDE
         #include "UnityCG.cginc"
         #include "BridgeLighting.hlsl"
+        #include "CityAir.hlsl"
         float3 _PlanetSunColor;
         ENDCG
 
@@ -120,6 +121,12 @@ Shader "Finity/ConcreteViaduct"
                 float direct=saturate(dot(n,_BridgeLight))*step(0,_BridgeLight.y)*BridgeSun(v.world+n*0.53);
                 float3 rgb=albedo*shade*(ambient+direct*_PlanetSunColor*float3(1,0.92,0.81));
                 float3 ray=v.world-_WorldSpaceCameraPos;
+                if(_CityFlying>0)
+                {
+                    float daylight=saturate(dot(n,CityLight))*CitySun(v.world+n*3);
+                    float3 stone=albedo*shade*(float3(.32,.40,.49)+daylight*float3(1,.92,.8));
+                    return float4(CityHaze(stone,ray),1);
+                }
                 // Most of the haze is near the ground. Keep the open junction
                 // visible from above while still fading out before the mesh limit.
                 float overhead=smoothstep(700,1300,_WorldSpaceCameraPos.y);

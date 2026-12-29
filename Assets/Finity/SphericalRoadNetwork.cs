@@ -48,11 +48,10 @@ namespace FinityDemo
 
         AdaptiveCellCache adaptiveCache;
         public PlanetCells Cells { get; private set; }
-        public WorldPlan Plan { get; private set; }
+        public ResourceSurvey Plan { get; private set; }
         // Shared on demand by the atlas and future local planning queries.
         Lazy<System.Threading.Tasks.Task<AdministrativeSurvey>> administrative;
         public System.Threading.Tasks.Task<AdministrativeSurvey> Administration => administrative.Value;
-        public Districts Districts { get; private set; }
         public BridgeAtlas Bridges { get; } = new BridgeAtlas();
         public static SphericalRoadNetwork Instance { get; private set; }
 
@@ -107,7 +106,7 @@ namespace FinityDemo
             Bridges.Connect();
             // Immutable geometry is now available. Survey it concurrently
             // with the independent ground partition and its GPU uploads.
-            var survey=System.Threading.Tasks.Task.Run(()=>new WorldPlan(PartitionSeed,Bridges));
+            var survey=System.Threading.Tasks.Task.Run(()=>new ResourceSurvey(PartitionSeed));
             siteBuffer = new ComputeBuffer(transportSites.Count, sizeof(float) * 4, ComputeBufferType.Structured);
             siteBuffer.SetData(transportSites);
             rootRangesBuffer = new ComputeBuffer(transportRanges.Count, sizeof(int) * 2, ComputeBufferType.Structured);
@@ -179,8 +178,6 @@ namespace FinityDemo
             var bridges=Bridges;
             administrative=new Lazy<System.Threading.Tasks.Task<AdministrativeSurvey>>(
                 ()=>System.Threading.Tasks.Task.Run(()=>new AdministrativeSurvey(cells,plan,bridges)));
-            Districts=new Districts(Plan,Cells);
-            Plan.Belt.Trunk.CityGate=Plan.Belt.Sites[3].Station;
             adaptiveCache = new AdaptiveCellCache(planetMaterial, Cells);
             Instance = this;
             Camera.onPreCull += PrepareAdaptiveCamera;

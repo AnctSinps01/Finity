@@ -7,8 +7,7 @@ namespace FinityDemo
         internal static void Generate(DistrictPlan d)
         {
             var q=d.Reading;
-            if(d.Envelope!=null) Blocks(d);
-            else if(q.Site?.Id=="F01") Quarry(d);
+            if(q.Site?.Id=="F01") Quarry(d);
             else if(q.Site?.Id=="F02") Refinery(d,q.Site);
             else if(q.Site?.Id=="F03") Interchange(d,q.Site);
             else
@@ -64,24 +63,21 @@ namespace FinityDemo
         static void Blocks(DistrictPlan d)
         {
             var q=d.Reading;
-            int salt=d.Envelope==null ? (int)d.Address.Ancestor(10).Path : unchecked(d.Address.GetHashCode()*741103597);
+            int salt=(int)d.Address.Ancestor(10).Path;
             var random=new Random(unchecked(d.Seed^salt));
             bool old=q.Form==0;
             int pitch=old ? 152 : 345;
-            bool local=d.Envelope!=null;
-            if(local) pitch=old ? 135 : q.Form==2 ? 310 : 212;
-            int count=local ? Math.Min(14,(int)Math.Ceiling(d.Envelope.Radius/pitch)) : old ? 5 : 4;
+            int count=old ? 5 : 4;
             int number=0;
             float height=(float)(q.ThicknessKm*1000);
             for(int i=-count;i<count;i++)
                 for(int j=-count;j<count;j++)
                 {
-                    int road=(i%3==0 ? 22 : 10)+(old ? 0 : local ? 4 : 18);
-                    int back=(j%3==0 ? 23 : 12)+(old ? 0 : local ? 3 : 12);
+                    int road=(i%3==0 ? 22 : 10)+(old ? 0 : 18);
+                    int back=(j%3==0 ? 23 : 12)+(old ? 0 : 12);
                     int x=i*pitch,z=j*pitch;
                     double centre=Math.Exp(-0.09*(i*i+j*j));
                     double pressure=Math.Min(1,0.40+q.BuildFraction*0.6+0.24*centre);
-                    if(local) pressure=Math.Clamp(pressure+0.18-q.Change.z*0.24,0.16,1);
                     if(random.NextDouble()>pressure) continue;
                     float max=height*(float)(0.15+0.85*centre);
                     Divide(x+road,x+pitch-4,z+back,z+pitch-4,0,max);
@@ -90,7 +86,7 @@ namespace FinityDemo
             void Divide(int x0,int x1,int z0,int z1,int depth,float peak)
             {
                 int dx=x1-x0,dz=z1-z0;
-                int limit=local ? (q.Form==0 ? 68 : q.Form==2 ? 178 : 86) : old ? 48 : 130;
+                int limit=old ? 48 : 130;
                 if(depth<5 && Math.Max(dx,dz)>limit && random.NextDouble()<(old ? 0.92 : 0.62))
                 {
                     int gap=old ? random.Next(2,7) : random.Next(6,16);
@@ -111,14 +107,7 @@ namespace FinityDemo
                 int id=number++;
                 float h=Math.Min(peak,(float)((0.5+random.NextDouble()*2.4)*Math.Min(dx,dz)*(old ? 1.05 : 4.8)));
                 // Protect the approach to the lower and upper walking routes.
-                if(!local && !old && x0<540 && x1>205 && z0<408 && z1> -240) return;
-                if(local)
-                {
-                    // Crops favour low, broad volumes. Power and cooling retain
-                    // larger clearances and occasionally rise above the mass.
-                    float aspect=q.Function switch { 4=>0.24f,5=>0.52f,2=>1.5f,6=>1.7f,3=>0.65f,_=>1 };
-                    h=Math.Max(12,Math.Min(peak,h*aspect));
-                }
+                if(!old && x0<540 && x1>205 && z0<408 && z1> -240) return;
                 int roof=Math.Max(9,(int)(h*0.54));
                 if(!d.Add($"block-{id}",Use.Building,new Plot(x0,x1,z0,z1,0,roof),1,optional:true)) return;
                 if(h<=roof+8 || random.NextDouble()>0.45+q.Change.y*0.5) return;

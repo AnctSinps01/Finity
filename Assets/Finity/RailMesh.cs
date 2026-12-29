@@ -53,8 +53,7 @@ namespace FinityDemo
                 for(int i=0;i<3;i++)
                 {
                     double s=arc.Span*(index+(i+0.5)/3);
-                    if(arc.Gate!=null && Math.Abs(arc.Gate.Station-s)<6) continue;
-                    if(side>0 && Math.Abs(arc.CityGate-s)<9) continue;
+                    if(arc.Gate!=null && Math.Abs(arc.Gate.Station-s)<arc.Gate.HalfWidth+3) continue;
                     var row=new Row(frame,arc.Rail(s,side),s-offset);
                     if(row.Half>=18 && Math.Min(s,arc.Length-s)>40) Gantry(row);
                 }
@@ -74,9 +73,8 @@ namespace FinityDemo
                 return true;
             }
             var dock=arc.Gate;
-            if(dock!=null && (Split(dock.Station-TransferPier.HalfLink) ||
-                Split(dock.Station+TransferPier.HalfLink))) return;
-            if(Split(arc.CityGate-6) || Split(arc.CityGate+6)) return;
+            if(dock!=null && (Split(dock.Station-dock.HalfWidth) ||
+                Split(dock.Station+dock.HalfWidth))) return;
             if(arc.HasFlyover && (Split(arc.FlyStart) || Split(arc.FlyEnd))) return;
             double mid=(s+t)*0.5;
             bool swap=arc.HasFlyover && mid>arc.FlyStart && mid<arc.FlyEnd;
@@ -84,8 +82,7 @@ namespace FinityDemo
             {
                 var a=new Row(frame,arc.Rail(s,side,swap),s-offset);
                 var b=new Row(frame,arc.Rail(t,side,swap),t-offset);
-                bool entrance=dock!=null && dock.Side==side && Math.Abs(mid-dock.Station)<TransferPier.HalfLink;
-                entrance|=side>0 && Math.Abs(mid-arc.CityGate)<6;
+                bool entrance=dock!=null && dock.Side==side && Math.Abs(mid-dock.Station)<dock.HalfWidth;
                 Slab(a,b);
                 Rim(a,b,side,entrance);
                 if(swap || Math.Max(a.Gap,b.Gap)>0.02) Rim(a,b,-side,false);

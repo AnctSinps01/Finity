@@ -23,14 +23,39 @@ internal sealed class WalkingCheck
     double maxHeight, maxStepError, maxJump;
     CellId previous;
 
+    // The terrain test needs an uninterrupted crossing. The old route now
+    // runs into a city wall. Find an undeveloped stretch of a real root edge.
+    PlanetFrame BareCrossing(int round)
+    {
+        var cities=SphericalRoadNetwork.Instance.Administration.Result.Cities;
+        for(int i=0;i<256;i++)
+        {
+            var root=cells.GetCell(new CellId(1,(ulong)((i+round*127)%256)));
+            var ring=root.Vertices;
+            for(int j=0;j<ring.Length;j++)
+            {
+                var a=ring[j];
+                var b=ring[(j+1)%ring.Length];
+                for(int k=1;k<32;k++)
+                {
+                    var frame=new PlanetFrame(a*(32-k)+b*k,a.Cross(b-a));
+                    if(cities.Query(frame.Up).Height>.01) continue;
+                    bool clear=true;
+                    for(int x=-3200;x<=3200;x+=1600)
+                    for(int z=-3200;z<=3200;z+=1600)
+                        if(cities.Query(frame.SurfacePoint(x,z)).Height>.01) clear=false;
+                    if(clear) return frame;
+                }
+            }
+        }
+        throw new Exception("No bare ground crossing for terrain check");
+    }
+
     public WalkingCheck(OrbitPreviewController view, int round)
     {
         this.view=view;
         cells=SphericalRoadNetwork.Instance.Cells;
-        var root=cells.GetCell(new CellId(1,(ulong)(round*31)));
-        var a=root.Vertices[0];
-        var b=root.Vertices[1];
-        var route=new PlanetFrame(a+b,a.Cross(b-a));
+        var route=BareCrossing(round);
         view.SetMovementMode(false);
         var aim=Quaternion.LookRotation(-route.SurfacePoint(0,-640).Unit.Float,route.Forward.Float);
         typeof(OrbitPreviewController).GetField("orbitRotation",Private).SetValue(view,aim);

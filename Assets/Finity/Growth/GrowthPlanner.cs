@@ -7,7 +7,11 @@ namespace Finity.Growth
     // in the same frame. Only the caller knows where the study will be displayed.
     public sealed class GrowthPlanner
     {
-        const int W=CityPlan.Width, L=CityPlan.Length, Strip=320, Slab=6;
+        const int W=CityPlan.Width, L=CityPlan.Length, Slab=6;
+        const double TargetAspect=5.0;
+        readonly int Strip;
+        readonly bool surface;
+        double landArea=CityPlan.Area;
         readonly GrowthProfile p;
         readonly List<Volume> items=new List<Volume>();
         readonly List<Lot> ground=new List<Lot>();
@@ -16,13 +20,64 @@ namespace Finity.Growth
         uint state;
         int group;
 
-        GrowthPlanner(GrowthProfile profile)
+        GrowthPlanner(GrowthProfile profile,int strip=320,bool surface=false)
         {
+            Strip=strip;
+            this.surface=surface;
             p=profile ?? throw new ArgumentNullException(nameof(profile));
             state=unchecked((uint)p.Seed);
             arrivals=new List<Roof>[p.Levels];
             carried=new double[p.Levels,4];
             for(int k=0;k<p.Levels;k++) arrivals[k]=new List<Roof>();
+        }
+
+        // Select a complete catchment before assigning the remaining frontage.
+        // The entrance, galleries and rooms all stay within one unreserved row.
+        public static IReadOnlyList<Volume> BuildSurface(GrowthProfile profile,int strip,
+            IReadOnlyList<(int left,int end,int y,bool reserved)> rows,out IReadOnlyList<Box> cuts)
+        {
+            if(strip<96 || strip>320) throw new ArgumentOutOfRangeException(nameof(strip));
+            var planner=new GrowthPlanner(profile,strip,true);
+            planner.landArea=0;
+            cuts=Array.Empty<Box>();
+            int chosen=-1,best=0;
+            if(profile.Depth>=12)
+                for(int i=0;i<rows.Count;i++)
+                {
+                    var r=rows[i];
+                    if(r.reserved || r.end-r.left<512) continue;
+                    int score=r.end-r.left+(unchecked(profile.Seed+i*19349663)&127);
+                    if(score>best) { chosen=i; best=score; }
+                }
+            for(int i=0;i<rows.Count;i++)
+            {
+                var row=rows[i];
+                if(row.end<=row.left) throw new ArgumentException("Empty street interval");
+                if(row.reserved)
+                    planner.Add(Part.Clearance,new Box(row.left,row.y,0,row.end,row.y+strip,int.MaxValue));
+                else if(i==chosen)
+                {
+                    int centre=(row.left+row.end)/2;
+                    int radius=profile.Mine ? 100 : 20;
+                    int reach=Math.Min(strip/2-8,profile.Mine ? 110 : 48);
+                    int mid=row.y+strip/2;
+                    var pit=new List<Box>(planner.Underground(centre,mid-reach,2*reach,row.end-row.left,radius));
+                    cuts=pit.AsReadOnly();
+                    int rim=radius+(profile.Mine ? 45 : 8);
+                    Ground(row.left,centre-rim);
+                    planner.Add(Part.Clearance,new Box(centre-rim,row.y,0,centre+rim,row.y+strip,int.MaxValue));
+                    Ground(centre+rim,row.end);
+                }
+                else Ground(row.left,row.end);
+
+                void Ground(int left,int end)
+                {
+                    planner.ground.Add(new Lot(left,end,row.y,0));
+                    planner.landArea+=(double)(end-left)*strip;
+                }
+            }
+            for(int k=0;k<profile.Levels;k++) planner.Grow(k);
+            return planner.items.AsReadOnly();
         }
 
         // External works use local coordinates. Overlapping reservations are
@@ -112,18 +167,15 @@ namespace Finity.Growth
                 if(p.Depth>0)
                 {
                     const int district=2500;
-                    int cap=Math.Min(p.Mine ? 1 : 12,Math.Max(1,p.Depth/20));
                     for(int start=0;start<W;start+=district)
                     {
                         int centre=start+district/2+(int)(Draw()*360)-180;
                         int radius=p.Mine ? 100 : 20;
-                        var shaft=new Box(centre-radius,y,-cap,centre+radius,y+Strip,0);
-                        Add(Part.Excavation,shaft);
+                        foreach(var cut in Underground(centre,y,Strip,district,radius)) Add(Part.Excavation,cut);
                         // Keep the rim unbuilt. This is a setback, not a floor.
                         int rim=radius+(p.Mine ? 45 : 8);
                         var mouth=new Box(centre-rim,y,0,centre+rim,y+Strip,max);
                         Reserve(Part.Clearance,mouth);
-                        Underground(centre,y,cap,district);
                     }
                 }
                 // A partial-width restriction conservatively caps this strip.
@@ -154,8 +206,10 @@ namespace Finity.Growth
         // Each stop has a crosscut directly below the previous shaft and several
         // rooms below that. Budget the full crosscut against the excavated volume
         // of this depth interval. Leave rock ribs between the rooms.
-        void Underground(int centre,int y,int depth,int district)
+        IEnumerable<Box> Underground(int centre,int y,int run,int district,int radius)
         {
+            int depth=Math.Min(p.Mine ? 1 : 12,Math.Max(1,p.Depth/20));
+            yield return new Box(centre-radius,y,-depth,centre+radius,y+run,0);
             int stop=0;
             int core=p.Mine ? 46 : 26;
             while(depth<p.Depth)
@@ -166,16 +220,17 @@ namespace Finity.Growth
                 int height=bottom-depth;
                 double target=district*p.Excavation(.5*(depth+bottom));
                 int cross=Math.Min(height,Math.Max(1,Math.Min(p.Mine ? 14 : 7,height/9)));
-                int width=(int)Math.Min(1950,target*(1.26+.10*Math.Cos(phase))+90);
-                if(height==cross) width=(int)target;
-                int left=centre-width/2+(int)((1950-width)*.15*Math.Sin(phase*.6));
+                int maximum=Math.Min(1950,district-32);
+                double desired=height==cross ? target : target*(1.26+.10*Math.Cos(phase))+90;
+                int width=Math.Clamp((int)desired,2*core+2,maximum);
+                int left=centre-width/2+(int)((maximum-width)*.15*Math.Sin(phase*.6));
                 left=Math.Clamp(left,centre+core-width,centre-core);
                 int right=left+width;
                 int floor=depth+cross;
-                Add(Part.Excavation,new Box(left,y,-floor,right,y+Strip,-depth));
+                yield return new Box(left,y,-floor,right,y+run,-depth);
                 if(floor<bottom)
                 {
-                    Add(Part.Excavation,new Box(centre-core/2,y,-bottom,centre+core/2,y+Strip,-floor));
+                    yield return new Box(centre-core/2,y,-bottom,centre+core/2,y+run,-floor);
                     double available=(target*height-width*cross)/(height-cross)-core;
                     double ratio=Math.Clamp(available/(width-core),.05,.95);
                     for(int side=-1;side<=1;side+=2)
@@ -187,10 +242,10 @@ namespace Finity.Growth
                         {
                             int a=start+(extent-start)*j/count;
                             int b=start+(extent-start)*(j+1)/count;
-                            int span=Math.Max(1,(int)Math.Round((b-a)*ratio));
+                            int span=Math.Clamp((int)Math.Round((b-a)*ratio),1,b-a-2);
                             int offset=a+(b-a-span)/2;
                             int x=side<0 ? centre-offset-span : centre+offset;
-                            Add(Part.Excavation,new Box(x,y,-bottom,x+span,y+Strip,-floor));
+                            yield return new Box(x,y,-bottom,x+span,y+run,-floor);
                         }
                     }
                 }
@@ -203,7 +258,8 @@ namespace Finity.Growth
         double Demand(int k)
         {
             double z=Reference(k);
-            int area=CityPlan.Area;
+            if(surface) return p.Coverage(z)*landArea;
+            double area=landArea;
             foreach(var v in items)
                 if((v.Kind==Part.Clearance || v.Kind==Part.LightWell) && v.Bounds.At((int)z))
                     area-=v.Bounds.Area;
@@ -215,6 +271,11 @@ namespace Finity.Growth
         int Street(int k,int x,int y)
         {
             double pitch=(double)p.Height/p.Levels;
+            if(surface)
+            {
+                // Shared street datum across a group of adjacent terraces.
+                return (int)Math.Round(Reference(k)+pitch*.08*Math.Sin(k*.93+p.Seed*.02+Math.Floor(y/780d)));
+            }
             int region=(int)((x+.17*Reference(k)+y*.66)/1450);
             double wave=Math.Sin(region*1.87+k*.93+p.Seed*.02+y*.002);
             return (int)Math.Round(Reference(k)+pitch*.115*wave);
@@ -271,15 +332,13 @@ namespace Finity.Growth
                 bool bearing=supply<next && b.Lot.Limit==int.MaxValue;
                 if(bearing)
                 {
-                    supply+=b.Area;
                     double chance=b.Size==Size.L ? .40 : b.Size==Size.M ? .15 : b.Size==Size.S ? .03 : 0;
-                    if(destination+1<p.Levels && Draw()<chance)
-                    {
-                        carried[destination,(int)b.Size]+=b.Area;
-                        destination++;
-                    }
+                    if(destination+1<p.Levels && Draw()<chance) destination++;
                 }
                 Construct(b,k,bearing ? destination : -1);
+                if(!bearing) continue;
+                supply+=b.Area;
+                if(destination>k+1) carried[k+1,(int)b.Size]+=b.Area;
             }
         }
 
@@ -308,8 +367,15 @@ namespace Finity.Growth
             {
                 cols=Math.Max(1,(int)Math.Ceiling(span/96d));
                 rows=Draw()<.6 ? 4 : 5;
+                if(p.LocalBatch>0 && p.Weight(Function.Housing)>.2)
+                {
+                    // Leave room for actual 2 × 3 and 2 × 4 families. A wider
+                    // parcel can use a third column if the batch fits.
+                    if(p.LocalBatch==6 || p.LocalBatch==8) cols=Math.Min(cols,2);
+                    rows=Math.Clamp((int)Math.Round((double)p.LocalBatch/cols),3,8);
+                }
             }
-            else { cols=(span+23)/24; rows=14; }
+            else { cols=(span+23)/24; rows=(Strip+23)/24; }
             double scale=Math.Sqrt(fill);
             int width=Math.Min(span/cols-1,(int)Math.Round(span*scale/cols));
             int length=Math.Min(Strip/rows-1,(int)Math.Round(Strip*scale/rows));
@@ -330,17 +396,33 @@ namespace Finity.Growth
             return (int)Math.Ceiling(hi);
         }
 
+        // Keep the street elevations and redistribute the same built frontage
+        // among fewer towers. Low roofs can still use the smallest footprints.
+        static void Widen(int extent,int pitch,ref int count,ref int size)
+        {
+            int fit=Math.Max(1,extent/pitch);
+            if(fit>=count) return;
+            size=Math.Min(extent/fit-1,(int)Math.Round((double)size*count/fit));
+            count=fit;
+        }
+
         void Construct(Batch b,int k,int destination)
         {
             group++;
             var lot=b.Lot;
+            double q=Draw();
+            int street=destination>=0 ? Street(destination,(b.X+b.End)/2,lot.Y) : 0;
+            int topEstimate=destination>=0 ? street-Slab : Math.Min(Terminal(k,q),lot.Limit);
+            int pitch=Math.Clamp((int)Math.Ceiling((topEstimate-lot.Z)/TargetAspect),1,96);
+            Widen(b.End-b.X,pitch,ref b.Cols,ref b.Width);
+            Widen(Strip,pitch,ref b.Rows,ref b.Length);
             Roof roof=null;
             if(destination>=0)
             {
-                roof=new Roof{X=b.X,End=b.End,Y=lot.Y,Z=Street(destination,(b.X+b.End)/2,lot.Y),Area=b.Area};
+                roof=new Roof{X=b.X,End=b.End,Y=lot.Y,Z=street,Area=b.Area};
                 arrivals[destination].Add(roof);
             }
-            double q=Draw();
+            var use=p.BatchUse(group,b.Size);
             for(int i=0;i<b.Cols;i++)
             for(int j=0;j<b.Rows;j++)
             {
@@ -349,7 +431,9 @@ namespace Finity.Growth
                 int top=roof==null ? Terminal(k,Math.Clamp(q+.22*(Draw()-.5),0,1)) : roof.Z-Slab;
                 top=Math.Clamp(top,lot.Z+1,lot.Limit);
                 var box=new Box(x,y,lot.Z,x+b.Width,y+b.Length,top);
-                int id=lot.Support<0 ? Add(Part.Building,box,group,k) : Add(Part.Building,box,group,k,lot.Support);
+                int id=items.Count;
+                int[] supports=lot.Support<0 ? Array.Empty<int>() : new[]{lot.Support};
+                items.Add(new Volume(id,Part.Building,box,group,k,supports,use));
                 roof?.Buildings.Add(id);
             }
         }
@@ -374,7 +458,7 @@ namespace Finity.Growth
                 while(i+1<roofs.Count)
                 {
                     var other=roofs[i+1];
-                    if(other.Y!=r.Y || other.Z!=r.Z || other.X-r.End>200 ||
+                    if(other.Y!=r.Y || other.Z!=r.Z || other.X-r.End>(surface ? 70 : 200) ||
                         r.Area+other.Area<.55*(other.End-r.X)*Strip) break;
                     if(other.X>r.End && !Clear(new Box(r.End,r.Y,r.Z-Slab,other.X,r.Y+Strip,int.MaxValue))) break;
                     r.End=other.End;
@@ -391,7 +475,18 @@ namespace Finity.Growth
                     if(left.Y==lot.Y && left.Z==lot.Z && gap>0 && gap<=500)
                     {
                         var bridge=new Box(left.End,r.Y+Strip/2-10,r.Z-Slab,r.X,r.Y+Strip/2+10,r.Z);
-                        if(Clear(bridge)) Add(Part.Bridge,bridge,0,k,left.Support,deck);
+                        var passage=surface ? new Box(bridge.X,bridge.Y,bridge.Z,bridge.Right,bridge.Back,bridge.Top+12) : bridge;
+                        if(Clear(passage))
+                        {
+                            Add(Part.Bridge,bridge,0,k,left.Support,deck);
+                            // Keep the two landings usable when the next
+                            // generation builds on the connected platforms.
+                            if(surface)
+                            {
+                                lots[lots.Count-1]=new Lot(left.X,left.End-12,left.Y,left.Z,left.Support);
+                                lot=new Lot(lot.X+12,lot.End,lot.Y,lot.Z,lot.Support);
+                            }
+                        }
                     }
                 }
                 lots.Add(lot);

@@ -14,6 +14,14 @@ namespace FinityDemo
         void Switch(Tab next)
         {
             if(tab==next) return;
+            if(tab==Tab.Cities)
+            {
+                CloseModel();
+                relief?.Show(false);
+                Layer=beforeCities;
+                material.SetInt("_PlanMode",(int)Layer);
+                SetRails(railsBeforeCities);
+            }
             if(tab==Tab.Borders)
             {
                 Layer=beforeBorders;
@@ -54,7 +62,7 @@ namespace FinityDemo
             {
                 bool geo=Layer==AtlasLayer.Resources,uses=Layer==AtlasLayer.LandUse;
                 bool form=Layer==AtlasLayer.Scale,history=Layer==AtlasLayer.History;
-                string[] names=geo ? WorldPlan.Resources : uses ? WorldPlan.Functions :
+                string[] names=geo ? WorldPlan.Resources : uses ? ResourceSurvey.Functions :
                     form ? WorldPlan.Forms : history ? WorldPlan.Ages : WorldPlan.Voids;
                 int first=geo ? 0 : uses ? 4 : form ? 18 : history ? 21 : 25;
                 int active=geo ? Reading.Resource : uses ? Reading.Function : form ? Reading.Form :
@@ -84,15 +92,15 @@ namespace FinityDemo
             }
             if(Layer==AtlasLayer.Openings) Text(14,276,"Transport corridors   /   included",amber);
             else if(Button(14,274,248,Rails ? "Transport corridors     ON" : "Transport corridors     OFF",Rails)) SetRails(!Rails);
-            if(Button(14,310,248,"Borders     /     Administrative atlas")) OpenBorders(BorderLevel);
+            if(Button(14,310,122,"Borders")) OpenBorders(BorderLevel);
+            if(Button(140,310,122,"Cities     [C]")) OpenCities(AtlasLayer.Zoning);
             if(Button(14,350,122,"01   Mine")) Visit(0);
             if(Button(140,350,122,"02   Metro")) Visit(1);
             if(Button(14,381,122,"03   Old district")) Visit(2);
-            if(world.Bridges.Transfer!=null && Button(140,381,122,"04   Transfer")) Visit(3);
-            var near=world.Districts.Near(Selection);
+            var near=view.Samples.Districts.Near(Selection);
             if(Button(14,418,122,near==null ? "Explore here" : "View district"))
             {
-                if(near==null) view.Explore(Selection);
+                if(near==null) view.FlyCity(Selection);
                 else view.VisitDistrict(near.Sample);
             }
             if(Button(140,418,122,"F04   Walk")) view.StartCityWalk();
@@ -136,7 +144,7 @@ namespace FinityDemo
             Text(14,329,$"Core radius {selected.Radius/1000:F1} km    /    Reach {selected.Reach/1000:F0} km",muted,11);
             Text(14,352,$"Daily mass    {selected.InputTonnes:N0} in    {selected.OutputTonnes:N0} out",ink);
             Text(14,377,$"Attraction  {Reading.Attraction:P0}",muted,11);
-            if(Button(140,369,122,"Visit works")) view.VisitDistrict(world.Districts.For(selected).Sample);
+            if(Button(140,369,122,"Visit works")) view.VisitDistrict(view.Samples.Districts.For(selected).Sample);
             int at=0;
             while(Belt.Sites[at]!=selected) at++;
             if(at>0 && Button(14,406,122,"<  "+Belt.Sites[at-1].Id+"   Source")) Inspect(at-1);
@@ -157,10 +165,10 @@ namespace FinityDemo
             return true;
         }
 
-        DistrictPlan ChartSite => Chart.Cut.Length<=40000 ? world.Districts.Near(Chart.Cut.Point(0.5)) : null;
+        DistrictPlan ChartSite => Chart.Cut.Length<=40000 ? view.Samples.Districts.Near(Chart.Cut.Point(0.5)) : null;
         public void StationCut()
         {
-            var d=world.Districts.All[1];
+            var d=view.Samples.Districts.All[1];
             SetCut(new CitySection(Plan,world.Bridges,d.Point(130,112),d.Point(555,112)),d);
             Switch(Tab.Section);
         }

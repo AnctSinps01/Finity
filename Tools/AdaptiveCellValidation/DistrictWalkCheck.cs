@@ -62,56 +62,46 @@ public static class DistrictWalkCheck
     static void Explore(OrbitPreviewController view)
     {
         var world=SphericalRoadNetwork.Instance;
-        var clock=System.Diagnostics.Stopwatch.StartNew();
-        var frame=new PlanetFrame(new PlanetVector(0.21,0.28,-1),new PlanetVector(0,1,0));
-        view.Explore(frame.Up);
-        var stream=view.Infill;
-        int count=stream.Count,buildings=stream.Volumes;
-        long first=clock.ElapsedMilliseconds;
-        Require(count>0 && buildings>0,"Empty infill");
-        BridgeWalkCheck.Capture(view,"first-survey");
-        var home=new Dictionary<CellId,double>();
-        foreach(var id in stream.Active)
+        var pin=world.Administration.Result.Cities.Example(0);
+        view.FlyCity(pin);
+        var stream=view.Flight;
+        int count=stream.Count,buildings=stream.Buildings;
+        Require(count>0 && buildings>0,"Empty city");
+        var home=new Dictionary<ulong,int>();
+        foreach(var plan in stream.Active) home.Add(plan.Key,plan.Parts.Count);
+        int before=stream.Loads;
+        view.ToggleTools();
+        Require(view.ToolsOpen && view.Flight==stream,"Opening tools unloaded the city");
+        view.ToggleTools();
+        view.SetWalking(true);
+        Require(view.Walker.Grounded && stream==view.Flight,"No collision after landing");
+        view.SetWalking(false);
+        Require(stream.Loads==before,"Walking changed the city");
+        var boundary=world.Cells.GetCell(new PlanetVector(1,0,-.25),1).Vertices;
+        view.FlyCity(boundary[0]+boundary[1]);
+        BridgeWalkCheck.Capture(view,"world-root-edge");
+        foreach(var sample in view.Samples.Districts.All)
         {
-            var plan=stream.Get(id);
-            home[id]=plan.OccupiedArea;
-            foreach(var item in plan.Entries)
+            view.FlyCity(sample.Frame.Up);
+            Require(!view.InTest && view.District==null && stream==view.Flight && stream.Buildings>0,
+                "Sample changed world content at "+sample.Id);
+            if(sample.Sample==0)
             {
-                var b=item.Bounds;
-                bool Inside(float x,float z)=>world.Cells.GetCellId(plan.Point(x,z),id.Level)==id;
-                Require(Inside(b.Left,b.Back) && Inside(b.Right,b.Front) && Inside(b.Left,b.Front) && Inside(b.Right,b.Back),
-                    "Infill escaped its owner");
+                view.SetWalking(true);
+                Require((view.Walker.Feet.Unit-sample.Frame.Up).Length*PlanetDetail.EarthRadiusMeters<Quarry.Rim &&
+                    view.Walker.Ground.ColliderFor(world.Cells.GetCellId(view.Walker.Feet))!=null,
+                    "Demo pit cut a hole in the world");
+                view.SetWalking(false);
             }
         }
-        view.SetWalking(true);
-        Require(view.Walker.Grounded && stream.Colliders>0,"No collision after landing");
-        view.SetWalking(false);
-        int before=stream.Loads;
-        var refresh=typeof(OrbitPreviewController).GetMethod("UpdateCamera",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
-        view.ApplyMovementLook(new Vector2(300,0));
-        refresh.Invoke(view,null);
-        Require(stream.Loads==before,"Looking around regenerated city");
-        view.SetAltitudeMeters(1850);
-        for(int i=0;i<40;i++)
-        {
-            view.MoveOnSurface(Vector2.up,0.125);
-            refresh.Invoke(view,null);
-        }
-        foreach(var id in home.Keys) Require(stream.Get(id)==null,"Leftover infill");
-        view.Explore(frame.Up);
-        Require(stream.Count==count && stream.Volumes==buildings,"Lost a block after return");
-        foreach(var p in home)
-            Require(stream.Get(p.Key)?.OccupiedArea==p.Value,"Infill drift");
-        for(int i=0;i<7;i++)
-        {
-            var p=new PlanetVector(Math.Cos(2.41*i),i*0.46-1.5,Math.Sin(2.41*i)).Unit;
-            view.Explore(p);
-            Require(stream.Count>0 && stream.Volumes>0,"Empty region");
-            if(i==4) BridgeWalkCheck.Capture(view,"other-survey");
-        }
-        Debug.Log($"[Infill] initial={count} volumes={buildings} peak={stream.Peak} loads={stream.Loads} first={first}ms");
+        Debug.Log("[City] All five demo sites are ordinary world locations, including solid ground at pit");
+        foreach(var key in home.Keys) Require(stream.Get(key)==null,"Previous city retained");
+        view.FlyCity(pin);
+        Require(stream.Count==count && stream.Buildings==buildings,"Lost a block after return");
+        foreach(var p in home) Require(stream.Get(p.Key)?.Parts.Count==p.Value,"City drift");
+        Debug.Log($"[City] unified scene, landing, return. parcels={count} buildings={buildings}");
         view.SetAtlas(AtlasLayer.LandUse);
-        Require(view.Infill==null && stream.Count==0 && stream.Volumes==0,"Infill leaked into map");
+        Require(view.Flight==null && stream.Count==0 && stream.Buildings==0,"City leaked into map");
         view.SetAtlas(AtlasLayer.Off);
     }
 
@@ -146,10 +136,10 @@ public static class DistrictWalkCheck
     public static void Run(OrbitPreviewController view)
     {
         var world=SphericalRoadNetwork.Instance;
-        for(int i=0;i<world.Districts.All.Count;i++)
+        for(int i=0;i<view.Samples.Districts.All.Count;i++)
         {
             view.VisitDistrict(i);
-            Require(view.District.Current==world.Districts.All[i],"District did not load");
+            Require(view.InTest && view.Flight==null && view.District.Current==view.Samples.Districts.All[i],"District did not load");
             BridgeWalkCheck.Capture(view,"district-"+i);
             if(i==4)
             {

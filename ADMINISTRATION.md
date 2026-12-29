@@ -144,4 +144,4 @@ var seat = world.Cells.GetCell(new CellId(AdministrativeSurvey.Level, (ulong)tow
 
 [AdministrationCheck](Tools/AdaptiveCellValidation/AdministrationCheck.cs) 检查球面总面积、成员唯一性、中心归属、合并连通性、共边反查、换种子和逆序重建，另与原始地块邻接及 GPU 点选抽样对照。运行 `.\Tools\ValidateFoundation.ps1 -Checks AdministrationCheck`。
 
-下一步让水平功能权重跨区延伸，再分配 H 和 D。细化到城区和街区时保留已验的上级统计。第一版只有地表旧城与整城合并，尚未加入飞地、工程阻隔改界、真实的跨区新地面及其分层登记。要到楼群和平台有可查的实际边界后，才能验收第三代造陆。
+[全球场初版](FIELDS.md#10全球场初版)已让水平功能权重跨区延伸，再分配 H 和 D。细化到城区和街区时要保留已验的上级统计。第一版只有地表旧城与整城合并，尚未加入飞地、工程阻隔改界、真实的跨区新地面及其分层登记。要到楼群和平台有可查的实际边界后，才能验收第三代造陆。

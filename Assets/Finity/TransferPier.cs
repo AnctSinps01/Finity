@@ -51,7 +51,7 @@ namespace FinityDemo
                 if(Math.Abs(d.Exit.y-d.Arc.Height)>0.01 || (d.Exit-d.Mouth).magnitude>120 ||
                     d.MouthWidth>3 || Math.Min(d.Station,d.Arc.Length-d.Station)<500) return null;
             }
-            foreach(var d in site.docks) d.Arc.Gate=d;
+            foreach(var d in site.docks) d.Arc.Gate=new BridgeArc.Access(d.Side,d.Station,HalfLink);
             return site;
         }
 

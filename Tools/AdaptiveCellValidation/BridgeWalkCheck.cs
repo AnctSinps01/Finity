@@ -90,7 +90,7 @@ internal static class BridgeWalkCheck
             Require(rebases>=3,$"Too few frame changes {rebases}, return drift {drift}");
             Require(drift<1,$"Return drift {drift} at {rebases} frame changes");
             Require(original==view.Viaducts.ColliderFor(arc,home),"Reloaded a resident span");
-            view.SetAltitudeMeters(5100);
+            view.SetAltitudeMeters(13000);
             Require(view.Viaducts.Count==0 && !original.gameObject.activeSelf,"Spans survived departure");
             view.VisitBridge(tier);
             Require(vertices.SequenceEqual(view.Viaducts.ColliderFor(arc,home).sharedMesh.vertices),"Reload changed hull");
@@ -154,13 +154,7 @@ internal static class BridgeWalkCheck
             }
         }
         Require(worst<0.002 && flyovers>0,$"Rail endpoint disagreement {worst}m, flyovers={flyovers}");
-        for(int level=2;level<=3;level++)
-        {
-            var dock=atlas.Transfer.At(level);
-            var actual=dock.Arc.Rail(dock.Station,dock.Side).Point(dock.Side);
-            Require((actual-atlas.Transfer.Frame.ToGlobal(dock.Exit)).Length<0.002,"Shifted transfer gate");
-        }
-        var branch=atlas.RailPreview;
+        var branch=atlas.RailPreview();
         var corner=branch.TurnAt(false,1);
         view.VisitBend();
         var frame=new PlanetFrame(view.Normal,view.Forward);

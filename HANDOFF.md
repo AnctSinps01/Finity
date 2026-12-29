@@ -4,25 +4,35 @@
 
 ## 我们停在这里
 
-**当前重点**　先看[行政区划与平台造陆](ADMINISTRATION.md)。[Finity.Planning](Assets/Finity/Planning) 已有独立地表区划。按 **M → Survey → Borders** 查看四层，**Case study** 跳到两座旧城，**I Towns / II Union** 对照合并前后。首次打开调查图在后台计算一次，其他调用方也可直接等待 `world.Administration`。旧版 Survey Area 与行政归属分开保留。
+**当前重点**　Play 默认进入全球功能场选出的住宅区。全球按同一规则生成，允许低密度和空地。**M** 打开菜单，**Walk here / Fly here** 切换落脚与飞行。**City globe** 打开球面，**Use & thickness** 查看八类用途。地图内 **F** 飞到选点，**M** 回到进入地图时的位置。
 
-**城市生长**　[A 阶段的场](FIELDS.md)与[厚度到平台的推导链](GROWTH.md)已记录。第一版独立程序集 [Finity.Growth](Assets/Finity/Growth) 在局部试验区生成建筑、平台、桥、井口和地下开挖。按 **M → Growth** 看六组十公里剖面，点上图选高度，点下图移切线，**Follow support** 可追到地面。旧地图的厚度仍为地上参考高度，全球 H + D 面积均值约 1 公里是后续目标。
+**用途核对**　[UrbanSurvey](Assets/Finity/UrbanSurvey.cs) 随调查挑出八个代表点，按主用途权重排序，地上不足 400 米的按比例降权。飞行和试验区共用 [BuildingUseView](Assets/Finity/BuildingUseView.cs)，顶点色 alpha 的 0 到 7 对应 Volume.PrimaryUse，开关只改材质。用途已影响生长规则与楼群分配，专用设施形态和运行系统还没做。
 
-**接下来**　让功能和厚度有条件地跨区延续，接到局部生长。建设标准只作偏好，留住合并前的旧中心。平台相当于填海造陆，等有跨区楼群和可建设板面再划出独立新区，下面旧城依然可查。960 米是标准间距的对照算例。前面各步骤全部验收合格后再做坍塌。
+**连续城区**　[CityGrid](Assets/Finity/CityGrid.cs) 由城镇治所与规划角确定统一街网，L5 裁外沿，L11 仅负责加载与跨界统计。避免重新按细地块共边旋转。每排 320 米，四排组成一个 1.6 × 1.28 公里的生成单元。[CityFrontage](Assets/Finity/CityFrontage.cs) 生成楼群、平台与连桥，桥头预留 12 米。[CityStream](Assets/Finity/CityStream.cs) 在 4.4 公里水平半径附近按引用加载和释放。[CityFlight](Assets/Finity/CityFlight.cs) 保留实际高架与铁路。飞行没有碰撞。步行时用同一批网格提供附近楼体、平台与桥的碰撞。
+
+**真实地下**　飞行时 **G** 选附近竖井，**Q/E** 下井和返回。开挖直接读取本地深度和矿区标志。CityFrontage.Excavations 保存生成单元里的空腔，ExcavationMesh 提取朝内的岩壁。地表模板和 GroundSurface 的碰撞裁剪共用井口。CityStream.Air 按列合并相连空腔。十公里剖面继续作为独立推演。
+
+**对照样本**　**3D globe** 显示地上包络，径向高度放大 32 倍。**3D model at pin** 查看 10 × 1.6 公里试验区，**Section** 从同一份计划切出地上与地下。**Deep works → Cut through pin** 对照深矿。十公里试验带和实际飞行使用同一套场和生长规律，各自有独立的用地边界与布局。
+
+**全球区划**　[行政区划与平台造陆](ADMINISTRATION.md)对应 **M → Demos & tests → Survey atlas → Borders**。**Case study** 跳到两座旧城，**I Towns / II Union** 对照合并前后。进入 Play 时后台计算一次。通过 `(await world.Administration).Cities` 取得 [UrbanSurvey](Assets/Finity/UrbanSurvey.cs)，按球面方向查询或生成选点模型。旧版 Survey Area 与行政归属分开保留。
+
+**城市生长**　[Finity.Planning](Assets/Finity/Planning) 用聚落、资源、铁路邻接和历史推导可跨区的功能分布及 H、D。地上地下合计的球面均值约 1 公里。旧调查的厚度仍为地上参考值。[Finity.Growth](Assets/Finity/Growth) 按[推导链](GROWTH.md)在试验区生成建筑、平台、桥、井口和开挖。**M → Demos & tests → Survey atlas → Growth** 保留独立六组样本与 **Follow support** 支撑链检查。
+
+**接下来**　检查 L5 外沿留白与各用途的空间形态。从一条真实跨界桥接入落脚面和近场碰撞，验收进入、离开、返回和跨层通行。相邻生成单元的地下横廊尚未接通。平台相当于填海造陆，等有可建设板面再登记独立新区，下面旧城依然可查。前面各步骤全部验收合格后再做坍塌。
 
 **工程基线**　世界规划已经进入可以从球面追到现场的阶段。[现场手册](ATLAS.md) 记录入口、固定地点、工程身份和限制。设计见 [WORLD.md](WORLD.md)，原定验收顺序见 [ROADMAP.md](ROADMAP.md)。用户喜欢先让世界存在，暂缓单体美术和全局远景。
 
-**打开就能看**　按 **M** 进入六层调查图。**Freight** 沿 F01 矿源、F02 精炼厂、F03 换装场追到 F04 新城，**Section** 看坑口、采光槽或自选短弧。**Survey** 选样本后进入现场，其他点可用 **Explore here**。近场保留岩石地表，旧灰色支路、蓝方格和对应缓存已删除。
+**打开就能看**　按 **M → Demos & tests → Survey atlas** 进入六层调查图，按 **M** 返回世界。**Freight** 沿 F01 矿源、F02 精炼厂、F03 换装场追到 F04 新城，**Section** 看坑口、采光槽或自选短弧。**Survey** 选样本后进入现场，其他点可用 **Explore here**。近场保留岩石地表，旧灰色支路、蓝方格和对应缓存已删除。
 
-**打开就能走**　**F04 | Walk** 从 300 米铁路进站，上 312 米屋顶再回来。**Pit walk** 沿坡道经过零米，到负 240 米矿廊，再由另一条路回地表。**Save floor** 只保存 F04 当前年代的有效落脚面。现在 300 和 200 米层是有分合和跨线立交的轨道，100 米是原高架。三层都有实体碰撞。
+**打开就能走**　**F04 walk** 从 300 米铁路进站，上 312 米屋顶再回来。**Pit walk** 沿坡道经过零米，到负 240 米矿廊，再由另一条路回地表。**Save floor** 只保存 F04 当前年代的有效落脚面。现在 300 和 200 米层是有分合和跨线立交的轨道，100 米是原高架。三层都有实体碰撞。
 
 **此前现场**　F02 精炼厂和 F03 换装场也能从 **Freight → Visit works** 进入。F03 保留两条真实运输线，斜穿货场的支线在占地阶段排除了十个候选体块。五处固定现场能切换 II、III、V 三个年代的局部体量。F04 的 **Light well** 入口可看受控日照实验，**Sweep** 扫过 14 到 16 点。详见 [现场手册](ATLAS.md)。
 
-**继续可用的底座**　进入 Play 后等地块就绪，点 **Tower view** 看全景。按 Esc 后点 **Transfer 02 | Ground entrance** 到塔前。左边楼梯逐层折返，右边蓝线通向外圈坡道。每个百米平台可以换路或沿黄色箭头走上桥。检修塔会随桥网加载，飞行和普通步行也能从原路网进入。
+**测试隔离**　[PlayWorld](Assets/Finity/PlayWorld.cs) 只加载全球楼群和真实交通网。[DemoScene](Assets/Finity/DemoScene.cs) 单独管理五个固定现场和检修塔。演示对功能、厚度、占地、地面和护栏的改动不得进入全球生成。按 **M → Demos & tests** 选取演示，**M → Return to world** 退出。
 
 **Crossing** 看两层桥的交错和投影，**Below** 看梁底。**Junction** 俯瞰三岔口，**Bend** 站到同一个弯道内侧。**100 m**、**200 m**、**300 m** 落到对应桥面的其他位置，鼠标转头，WASD 行走。路旁白字牌从这条弧线的起点按公里计数。**Flyover** 看同一铁路的上下跨越。远处仍为原解析概略路带，未加入列车运行和调度。
 
-进入 Play 后等待地块就绪，点 **Ramp walk** 进入固定测试场。沿黄色箭头按 W 上坡，观察坡中黄色短线处的 Root 编号变化。到顶向右走，再沿坡返回，沿右侧白线从平台下穿过。Esc 释放鼠标，**Restart ramp** 回入口。**Free movement** 切回等高移动，**Orbit mode** 回到俯视。退出步行时卸载设施，**Walk here** 保留普通球面行走。
+**Tower view** 看检修塔，**Ground entrance** 从塔前出发。
 
 ## 工程落点
 
@@ -34,17 +44,30 @@
 | 地块 | 初始化后用 `SphericalRoadNetwork.Instance.Cells`。[PlanetCells.cs](Assets/Finity/PlanetCells.cs) 提供按位置或编号查单块、父子路径。[CellSpatialQueries.cs](Assets/Finity/CellSpatialQueries.cs) 的 `QueryRadius` 查闭圆盘相交地块，`GetNeighbors` 查同层共边地块。第 1–15 层，默认 15。保留种子和浮点采样顺序，CPU 用双精度平分面裁剪，旧顶点及极靠近边界的归属可能变化。存档需区分生成版本、种子、层级和 64 位路径。 |
 | 近场 | [NearField.cs](Assets/Finity/NearField.cs) 独立于视野和渲染树。[CellRanges.cs](Assets/Finity/CellRanges.cs) 按路径区间求差，逐块发送 `Entered` 和 `Left`。步行时通过 `view.Walker.Stream` 获取第 15 层地块，覆盖 500 米，额外预留 16 米并每移动 16 米刷新。退出步行时清空。 |
 | 步行 | [GroundSurface.cs](Assets/Finity/GroundSurface.cs) 从根向下，顶点间最大弦长不超过 192 米时共享该父域的局部 Mesh 和 MeshCollider，最深到第 15 层。用 `Ground.ColliderFor(leafId)` 查碰撞体，`Chunks` 按实际物理网格地址索引。卸载时显式解除锚点订阅。[PlanetWalker.cs](Assets/Finity/PlanetWalker.cs) 用 CharacterController 实际移动，按地心脚底位置跨原点。眼高 1.7 米，速度 2 米/秒。[OrbitPreview.cs](Assets/Finity/OrbitPreview.cs) 负责镜头与输入。 |
-| 跨区平台 | [RampSite.cs](Assets/Finity/RampSite.cs) 用第 1 层真实共边中点定位，一组近场地块共同引用一个锚点。首块进入加载，末块离开卸载。[WalkwayMesh.cs](Assets/Finity/WalkwayMesh.cs) 生成 36 米水平长、5 米宽、6 米高差的坡道及两层平台。[Walkway.shader](Assets/Finity/Walkway.shader) 在场地局部坐标计算自身投影，加载和太阳方向变化时更新。 |
 | 高架 | [BridgeAtlas.cs](Assets/Finity/BridgeAtlas.cs) 与解析运输层共用全球 16,110 条无向弧。三岔口按同层端点连接。[BridgeStream.cs](Assets/Finity/BridgeStream.cs) 按弧和跨度独立加载约 2.6 公里内的桥体。[BridgeMesh.cs](Assets/Finity/BridgeMesh.cs) 同时生成渲染和碰撞网格，桥柱避开低层路带。每段独立锚定。 |
-| 检修塔 | [TransferPier.cs](Assets/Finity/TransferPier.cs) 固定选用三条真实运输弧，用最高层弧线上的里程和横向偏移定位。每层从平台向对应路段作垂线，在同侧护栏开口。[TransferMesh.cs](Assets/Finity/TransferMesh.cs) 生成楼梯、外圈坡道和桁架连廊。楼梯踏面可见，碰撞按连续斜面计算。塔体由桥网独立加载，按水平距离 3.6 公里和桥网自身高度阈值卸载。尚未推广为多塔选址算法。 |
-| 规划与产业 | [WorldPlan.cs](Assets/Finity/WorldPlan.cs) 在三层桥网连接后与地块初始化并行构建。[IndustrialBelt.cs](Assets/Finity/IndustrialBelt.cs) 从真实轨道交叉处选址。[AtlasView.cs](Assets/Finity/AtlasView.cs) 管地图、选点、图层和图钉。[CitySection.cs](Assets/Finity/CitySection.cs) 管有符号标高和剖面。 |
-| 本地工程 | [DistrictPlan.cs](Assets/Finity/DistrictPlan.cs) 查询分层占地和空隙。[DistrictStream.cs](Assets/Finity/DistrictStream.cs) 负责固定现场，[InfillStream.cs](Assets/Finity/InfillStream.cs) 按真实地块生成陌生城区。[Quarry.cs](Assets/Finity/Quarry.cs) 负责退台和真实地下坡道。 |
-| 铁路 | [RailAlignment.cs](Assets/Finity/RailAlignment.cs) 共享弯道拼接断面，标称半径 1800 和 1200 米。短边与锐角会缩小。保留原弧线身份和检修塔，另在 F04 里程处开口。 |
+| 检修塔 | [TransferPier.cs](Assets/Finity/TransferPier.cs) 从独立测试副本中选用三条运输弧，用最高层弧线上的里程和横向偏移定位。每层从平台向对应路段作垂线，在同侧护栏开口。[TransferMesh.cs](Assets/Finity/TransferMesh.cs) 生成楼梯、外圈坡道和桁架连廊。楼梯踏面可见，碰撞按连续斜面计算。塔体由桥网独立加载，按水平距离 3.6 公里和桥网自身高度阈值卸载。尚未推广为多塔选址算法。 |
+| 规划与产业 | [WorldPlan.cs](Assets/Finity/WorldPlan.cs) 由地图与演示工具按需创建。[IndustrialBelt.cs](Assets/Finity/IndustrialBelt.cs) 从真实轨道交叉处选址。[AtlasView.cs](Assets/Finity/AtlasView.cs) 管地图、选点、图层和图钉。[CitySection.cs](Assets/Finity/CitySection.cs) 管有符号标高和剖面。 |
+| 世界与演示 | [ResourceSurvey](Assets/Finity/ResourceSurvey.cs) 提供全球资源与历史输入。[CityStream](Assets/Finity/CityStream.cs) 加载全局楼群。旧产业带、矿坑、[DistrictPlan](Assets/Finity/DistrictPlan.cs) 和年代切换只由调查与演示工具使用。 |
+| 铁路 | [RailAlignment.cs](Assets/Finity/RailAlignment.cs) 共享弯道拼接断面，标称半径 1800 和 1200 米。短边与锐角会缩小。真实桥网只给 F04 车站预留对应开口。 |
 | 地表和渲染 | 地面第 1–3 层为前缀，其余层保留查询和自适应调度。[CellSubdivision.cs](Assets/Finity/CellSubdivision.cs) 共用细分逻辑，[AdaptiveCellCache.cs](Assets/Finity/AdaptiveCellCache.cs) 按视野更新并上传。GPU 继续绘制解析地面及远处的混凝土色路带。[ConcreteViaduct.shader](Assets/Finity/ConcreteViaduct.shader) 与解析地面共用局部日照高度图和雾色。旧红色遮罩仅在渲染诊断中开启。 |
 
 **继续守住的约束**　地块的边界沿大圆短弧连接，子分区受父域约束，能独立重建，边界尚未扣除路宽。上下层和坡道都由实际接触决定脚底高度。高架按运输弧寻址，目前一条弧最多登记一处检修塔开口。特别锐的夹角、极短弧和全部交叉处的支撑尚未逐一验证。上层存档只覆盖 F04 的实心楼面。
 
 ## 最新验证
+
+- `Build/Foundation-20261228-204302/UrbanCheck.log` 城镇轴线专项通过。住宅镇 10 × 1.6 公里采样带穿过 7 个 L11 地块，涉及 14 个生成单元，单元内 14,467 栋楼的底角和顶角投回城镇坐标后误差均低于 1 毫米。高城另抽查 46 个由多个地块共同加载的生成单元，含 7,834 栋跨界楼、1,774 块两侧有支撑的跨界板、267 座跨界桥。部分卸载与重建通过。
+- `Build/PlayStartup-20261228-204120/` 两轮真实 Play 通过。高城起点 67 个地块订阅 109 个生成单元、341,155 个建筑体块，沿途换块 7 次。日志旧字段 pairs 在这轮代表生成单元数量。住宅飞行截图见 `AtlasReview/screen-25.png`（俯视）和 `screen-26.png`（斜视）。编辑器退出仍有两条 JobTempAlloc 警告。
+
+- `Build/Foundation-20261228-202559/` 十二项通过。八个代表点逐个生成十公里模型，均有对应主用途的建筑。检查单一用途分配、飞行计数、远离再返回后的用途复现和卸载清零。全球抽样 16 万点，含先建工程的地上均值 800.53 米、地下 199.55 米。GPU 对照 4,207 点，主用途零偏差。
+- `Build/PlayStartup-20261228-202559/` 两轮真实 Play 通过，含默认城市球面、缩放往返、连续飞行与用途着色。两次高城各载入 310,441 个建筑体块，沿途换块 7 次。截图见 `AtlasReview/start.png`、`screen-23.png`（F02 铁路）、`screen-24.png`（居住试验区）。编辑器进程退出时仍有两条既有的 JobTempAlloc 警告，来源待查。
+
+- `Build/Foundation-20261228-163646/` 十二项通过。UrbanCheck 在高城抽查 144 个共边项目，含 20,726 栋跨界建筑，4,830 块跨界且有两侧支撑的板面，281 座跨界桥。检查了反向生成、支撑、桥头净空、抽样地块归属及重叠、单侧保留、离开 27 公里再返回重建、释放。
+- `Build/PlayStartup-20261228-163649/` 两轮真实 Play 通过。高城起点加载 67 块地、229 个项目记录、310,441 个建筑体块，首载分别为 697 和 715 毫秒。两轮沿同一路线各记录 7 次换块。见 `StartupEvents.log` 及 `AtlasReview/screen-19.png` 高城、20 连桥、21 矿区、22 铁路。数据来自当前种子、指定路径与本机，不保证任意地点性能。
+
+- `Build/Foundation-20261228-152038/` 最终版十二项全部通过。较早的一轮行政图对照曾出现 1 个采样点偏差。最终版专项和全量两次均为 5,101 点零偏差。Play 验证在 Unity 编辑器进程关闭时仍有两条 `JobTempAlloc` 警告，与本轮改动前的 `PlayStartup-20261228-120249` 记录一致，来源待查。
+
+- `Build/Foundation-20261228-151912/` 的 UrbanCheck、AtlasCheck、AdministrationCheck 通过。全球 16 万点含四处固定工程抽样，平均地上 800.53 米、地下 199.55 米。新地图 4,207 个 GPU 采样与 CPU 的主导用途一致，H、D 最大差约 0.1 米。见 `UrbanReview/`。单跑用 `.\Tools\ValidateFoundation.ps1 -Checks UrbanCheck`。
+- `Build/PlayStartup-20261228-151928/PlayStartup.log` 两轮实际 Play 通过。在 `AtlasReview/` 查 `screen-11.png` 功能、12 总厚度、13–14 高城模型和剖面、15–16 深矿剖面和模型、17–18 全球和区域立体包络。高城样本 T1081 有 15 代、24,839 栋楼、845 块平台、81 座桥。T6529 工业样本地上 1,553 米、地下 2,152 米。
 
 - `Build/Foundation-20261228-120320/` 十一项全部通过。行政区划专项见 `AdministrationCheck.log` 和 `AdministrationReview/`。65,536 个 L5 细胞，196,602 组共边，24,227 组带铁路联系，2,080 个旧城跨根域。四层球面面积一致，5,101 个 GPU 采样与 CPU 查询一致。该次区划构建约 2.83 秒。单跑用 `.\Tools\ValidateFoundation.ps1 -Checks AdministrationCheck`。
 - `Build/PlayStartup-20261228-120249/PlayStartup.log` 两轮实际 Play 通过。见 `AtlasReview/screen-8.png` 全球区划、`screen-9.png` 合并区 U1440、`screen-10.png` 旧城 T4217 与 T4218。保留了 Growth、调查图、原高架、车站和矿坑步行回归。
@@ -88,4 +111,4 @@
 .\Tools\ValidatePlayStartup.ps1 -Batch
 ```
 
-前两条分别验证地块归属和密集近场，第三条含完整十一项，最后一条检查实际 Play 启停、步行与重建。日志在本机 Build 目录，可能被清理。后续更新本页时，优先替换“我们停在这里”和验证基线，保留 [长期创作笔记](VISION.md) 中的创作脉络。
+前两条分别验证地块归属和密集近场，第三条含完整十二项，最后一条检查实际 Play 启停、步行与重建。去掉 `-Batch` 还会保存 Play 截图。日志在本机 Build 目录，可能被清理。后续更新本页时，优先替换“我们停在这里”和验证基线，保留 [长期创作笔记](VISION.md) 中的创作脉络。

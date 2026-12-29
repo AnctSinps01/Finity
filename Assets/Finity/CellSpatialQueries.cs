@@ -311,6 +311,27 @@ namespace FinityDemo
             return false;
         }
 
+        // Return the common sub-arc, including T junctions where one side
+        // owns only part of the other side's polygon edge.
+        public static bool SharedEdge(PlanetCell first,PlanetCell second,out PlanetVector left,out PlanetVector right)
+        {
+            var a=first.Vertices;
+            var b=second.Vertices;
+            left=right=default;
+            for(int i=0;i<a.Length;i++)
+            for(int j=0;j<b.Length;j++)
+            {
+                var p=a[i]; var q=a[(i+1)%a.Length];
+                var r=b[j]; var s=b[(j+1)%b.Length];
+                var d=q-p;
+                if(!(d.LengthSquared>=(s-r).LengthSquared ? Overlap(p,q,r,s) : Overlap(r,s,p,q))) continue;
+                left=d.Dot(s-p)>0 ? s : p;
+                right=d.Dot(r-q)<0 ? r : q;
+                return true;
+            }
+            return false;
+        }
+
         static bool Overlap(PlanetVector a, PlanetVector b, PlanetVector c, PlanetVector e)
         {
             // Opposite winding, same great circle, positive interval overlap.

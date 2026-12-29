@@ -64,7 +64,6 @@ namespace FinityDemo
         public readonly CellId Address;
         public readonly int Seed;
         public readonly int Sample;
-        internal readonly ParcelEnvelope Envelope;
         readonly List<Allocation> entries=new List<Allocation>();
         public IReadOnlyList<Allocation> Entries => entries;
         readonly Dictionary<string,Allocation> byId=new Dictionary<string,Allocation>();
@@ -82,20 +81,6 @@ namespace FinityDemo
             Id=Reading.Site?.Id ?? $"R{Reading.Region:000}";
             Frame=Reading.Site?.Frame ?? new PlanetFrame(n,new PlanetVector(0,1,0));
             Address=cells.GetCellId(n);
-            DistrictLayout.Generate(this);
-            Summary=new DistrictSummary(entries,5);
-        }
-
-        public DistrictPlan(SphericalRoadNetwork world,CellId parcel)
-        {
-            var cell=world.Cells.GetCell(parcel);
-            Sample=-1;
-            Address=parcel;
-            Seed=world.Plan.Seed;
-            Reading=world.Plan.Query(cell.Center);
-            Id="P"+parcel;
-            Frame=new PlanetFrame(cell.Center,new PlanetVector(0,1,0));
-            Envelope=new ParcelEnvelope(this,cell,world);
             DistrictLayout.Generate(this);
             Summary=new DistrictSummary(entries,5);
         }
@@ -162,7 +147,6 @@ namespace FinityDemo
 
         internal bool Add(string key,Use kind,Plot p,int era=1,string host=null,bool optional=false,bool descending=false,int removed=int.MaxValue)
         {
-            if(Envelope!=null && !Envelope.Fits(p)) { Rejected++; return false; }
             var hit=Conflict(p,kind);
             if(hit!=null)
             {
@@ -196,7 +180,8 @@ namespace FinityDemo
             var n=position.Unit;
             foreach(var district in All)
             {
-                double range=district.Sample==0 ? 23000 : 4600;
+                // Include the full footprint before it enters the city haze.
+                double range=district.Sample==0 ? 23000 : 8200;
                 if((district.Frame.Up-n).Length*PlanetDetail.EarthRadiusMeters<=range) return district;
             }
             return null;

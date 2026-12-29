@@ -7,7 +7,7 @@ namespace FinityDemo
 {
     // The bridge network has its own addresses and lifetime. A span may cover
     // many leaf parcels. Only movement, never camera orientation, changes residency.
-    public sealed class BridgeStream : IDisposable
+    public class BridgeStream : IDisposable
     {
         public const double Reach=2600;
         readonly BridgeAtlas atlas;
@@ -21,13 +21,11 @@ namespace FinityDemo
         readonly RenderTexture shadow;
         PlanetVector last, lightOrigin;
         Vector3 lastLight;
-        Mesh lastStation;
+        Mesh lastCaster;
         bool live;
-        Chunk pier;
-        public MeshCollider PierCollider => pier?.Collider;
         public int Count => chunks.Count;
 
-        sealed class Chunk
+        protected sealed class Chunk
         {
             internal PlanetAnchor Anchor;
             internal readonly Mesh Model, Hull;
@@ -53,33 +51,36 @@ namespace FinityDemo
             {name="Viaduct sun heights",filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp};
         }
 
-        public void Follow(PlanetVector point)
+        bool flightView;
+        public virtual void Follow(PlanetVector point,bool flight=false)
         {
             double altitude=point.Length-PlanetDetail.EarthRadiusMeters;
-            if(altitude>4600)
+            if(!flight && altitude>4600)
             {
                 if(live) Clear();
                 return;
             }
             var unit=point.Unit;
             var surface=unit*PlanetDetail.EarthRadiusMeters;
-            if(live && (surface-last).LengthSquared<80*80 &&
+            if(live && flightView==flight && (surface-last).LengthSquared<80*80 &&
                 Math.Abs(altitude-lastAltitude)<120) return;
+            flightView=flight;
+            double reach=flight ? CityStream.Reach : Reach;
             live=true;
             last=surface;
             lastAltitude=altitude;
             nearby.Clear();
             wanted.Clear();
-            double distance=Reach;
+            double distance=reach;
             foreach(var arc in atlas.Arcs)
             {
                 // Include lower roads beyond the last resident span. Its supports
                 // must have the same clearance when approached from either end.
-                if(!arc.Nearby(unit,Reach+4000,out double s)) continue;
+                if(!arc.Nearby(unit,reach+4000,out double s)) continue;
                 nearby.Add(arc);
                 double d=(arc.Normal(s)-unit).Length*arc.Radius;
                 distance=Math.Min(distance,d-arc.Width*0.5);
-                double radius=Reach+arc.Width*2;
+                double radius=reach+arc.Width*2;
                 // Include displaced spans only up to the tangency. Padding the
                 // whole corridor would also bring in kilometres of straight track.
                 if(arc.IsRail)
@@ -106,18 +107,6 @@ namespace FinityDemo
             }
             foreach(var key in wanted)
                 if(!chunks.ContainsKey(key)) chunks.Add(key,Load(key.Item1,key.Item2));
-            var transfer=atlas.Transfer;
-            if(transfer!=null && (surface-transfer.Frame.Origin).LengthSquared<3600*3600)
-            {
-                if(pier==null)
-                {
-                    const string name="Transfer 02";
-                    var c=new Chunk(name);
-                    new TransferMesh().Build(transfer,c.Model,c.Hull);
-                    pier=Bind(c,transfer.Frame);
-                }
-            }
-            else UnloadPier();
             float air=(1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(550,1900,(float)distance)))*
                 (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(1350,2600,(float)altitude)));
             planet.SetFloat("_BridgeAir",air);
@@ -132,7 +121,7 @@ namespace FinityDemo
         {
             double trim=arc.TrimAt(start);
             double distance=(unit-(start ? arc.Start : arc.End)).Length*arc.Radius-trim-arc.Width*0.5;
-            if(distance>Reach) return distance;
+            if(distance>(flightView ? CityStream.Reach : Reach)) return distance;
             int count=Math.Min(arc.Count,(int)Math.Ceiling(trim/arc.Span));
             for(int i=0;i<count;i++) wanted.Add((arc,start ? i : arc.Count-1-i));
             return distance;
@@ -146,7 +135,7 @@ namespace FinityDemo
             return Bind(c,frame);
         }
 
-        Chunk Bind(Chunk c,PlanetFrame frame)
+        protected Chunk Bind(Chunk c,PlanetFrame frame)
         {
             var go=new GameObject(c.Model.name);
             c.Anchor=go.AddComponent<PlanetAnchor>();
@@ -162,19 +151,19 @@ namespace FinityDemo
 
         // Height in the current rigid tangent frame. Reproject on movement,
         // rebase or a change in solar direction, never on a mouse-look update.
-        public void UpdateSun(Vector3 direction,DistrictStream district=null)
+        public void UpdateSun(Vector3 direction,Mesh caster=null,Matrix4x4 transform=default,
+            Action<RenderTexture,Vector3,Vector3> receive=null)
         {
-            var station=district?.Station;
             if(chunks.Count==0)
             {
-                if(station!=null && lastStation!=null) district.Shadow(null,default,default);
-                lastStation=null;
+                if(caster!=null && lastCaster!=null) receive?.Invoke(null,default,default);
+                lastCaster=null;
                 return;
             }
             var frame=space.Frame;
-            if(shadow.IsCreated() && lastStation==station && lastLight.Equals(direction) &&
+            if(shadow.IsCreated() && lastCaster==caster && lastLight.Equals(direction) &&
                 (frame.Origin-lightOrigin).LengthSquared==0) return;
-            lastStation=station;
+            lastCaster=caster;
             lightOrigin=frame.Origin; lastLight=direction;
             var light=frame.ToLocalDirection(new PlanetVector(direction.x,direction.y,direction.z));
             var center=frame.ToLocal(last);
@@ -190,17 +179,15 @@ namespace FinityDemo
             {
                 foreach(var chunk in chunks.Values)
                     commands.DrawMesh(chunk.Model,chunk.Anchor.transform.localToWorldMatrix,concrete,0,1);
-                if(station!=null) commands.DrawMesh(station,district.Transform,concrete,0,1);
-                if(pier!=null)
-                    commands.DrawMesh(pier.Model,pier.Anchor.transform.localToWorldMatrix,concrete,0,1);
+                if(caster!=null) commands.DrawMesh(caster,transform,concrete,0,1);
             }
             Graphics.ExecuteCommandBuffer(commands);
-            if(station!=null) district.Shadow(shadow,light,center);
+            if(caster!=null) receive?.Invoke(shadow,light,center);
             concrete.SetTexture("_BridgeHeights",shadow);
             planet.SetTexture("_BridgeHeights",shadow);
         }
 
-        static void Release(Chunk chunk)
+        protected static void Release(Chunk chunk)
         {
             if(chunk.Anchor!=null)
             {
@@ -212,16 +199,8 @@ namespace FinityDemo
             GroundSurface.Release(chunk.Hull);
         }
 
-        void UnloadPier()
-        {
-            if(pier==null) return;
-            Release(pier);
-            pier=null;
-        }
-
         void Clear()
         {
-            UnloadPier();
             foreach(var chunk in chunks.Values) Release(chunk);
             chunks.Clear();
             if(planet!=null)
@@ -234,7 +213,7 @@ namespace FinityDemo
             live=false;
         }
 
-        public void Dispose()
+        public virtual void Dispose()
         {
             Clear();
             GroundSurface.Release(shadow);

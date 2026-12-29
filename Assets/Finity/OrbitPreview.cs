@@ -82,9 +82,8 @@ namespace FinityDemo
         double orbitX, orbitY, orbitZ, orbitW = 1.0;
         bool doubleRotationInitialized;
         bool movementMode;
+        bool initialView=true;
         public PlanetWalker Walker { get; private set; }
-        public RampSite Ramp { get; private set; }
-        public BridgeStream Viaducts { get; private set; }
         PlanetVector radial, heading;
         double movementPitchDegrees = -90.0;
         bool movementLookPaused;
@@ -93,8 +92,8 @@ namespace FinityDemo
         Vector3 previousMouse;
         Vector3 pressPosition;
         bool moved;
-        public InfillStream Infill { get; private set; }
-        public DistrictStream District { get; private set; }
+        public bool ToolsOpen { get; private set; }
+        bool showDemos,lookWasPaused;
         public AtlasView Atlas { get; private set; }
         public bool Mapping => Atlas!=null && Atlas.Active;
         bool dragging;
@@ -114,10 +113,45 @@ namespace FinityDemo
 
         void Update()
         {
-            AdvanceSun();
-            if(Input.GetKeyDown(KeyCode.M) && SphericalRoadNetwork.Instance!=null)
-                SetAtlas(Mapping ? AtlasLayer.Off : AtlasLayer.Resources);
-            else if(Mapping && Input.GetKeyDown(KeyCode.Escape)) SetAtlas(AtlasLayer.Off);
+            if(initialView)
+            {
+                var world=SphericalRoadNetwork.Instance;
+                if(world==null || !world.Administration.IsCompleted) return;
+                initialView=false;
+                if(!world.Administration.IsCompletedSuccessfully)
+                {
+                    Debug.LogError("City survey failed: "+world.Administration.Exception);
+                    ToggleTools();
+                }
+                else if(!movementMode && Atlas==null) FlyCity(world.Administration.Result.Cities.Example(0));
+                return;
+            }
+            AdvanceTools();
+            if(Input.GetKeyDown(KeyCode.H) && !Mapping && !ToolsOpen) hideFlightPanel=!hideFlightPanel;
+            if(Input.GetKeyDown(KeyCode.M) || (ToolsOpen && Input.GetKeyDown(KeyCode.Escape)))
+            {
+                ToggleTools();
+                return;
+            }
+            if(ToolsOpen) return;
+            if(Input.GetKeyDown(KeyCode.U))
+            {
+                if(Flight!=null) Flight.Uses.Toggle();
+                else Atlas?.ToggleModelUses();
+            }
+            if(Mapping && Input.GetKeyDown(KeyCode.F) && Atlas.Administration.IsCompletedSuccessfully)
+            {
+                FlyCity(Atlas.Selection);
+                return;
+            }
+            if(Mapping && Input.GetKeyDown(KeyCode.C))
+                SetAtlas(AtlasLayer.Zoning);
+            else if(Mapping && Input.GetKeyDown(KeyCode.Escape))
+            {
+                if(Atlas.CityModel!=null) Atlas.CloseModel();
+                else ToggleTools();
+                return;
+            }
             if (movementMode)
             {
                 if (Input.GetKeyDown(KeyCode.Escape))
@@ -134,6 +168,7 @@ namespace FinityDemo
                         (Input.GetKey(KeyCode.W) ? 1f : 0f) - (Input.GetKey(KeyCode.S) ? 1f : 0f));
                     if (move.sqrMagnitude > 1f) move.Normalize();
                     MoveOnSurface(move, Time.deltaTime);
+                    if(Walker==null) FlyVertical();
                 }
             }
             else
@@ -164,15 +199,38 @@ namespace FinityDemo
                 }
             }
 
-            float wheel = Input.mouseScrollDelta.y;
-            if (Walker == null && Atlas?.Growth == null && Mathf.Abs(wheel) > 0.001f)
-            {
-                double bed=LocalBed();
-                double h=Math.Max(MinHeight,AltitudeMeters-bed)*Math.Exp(-wheel*WheelExponent);
-                AltitudeMeters=bed+Math.Clamp(h,Mapping ? 2000 : MinHeight,Mapping ? 6*PlanetDetail.EarthRadiusMeters : MaxHeight);
-            }
-
+            Zoom(Input.mouseScrollDelta.y);
             UpdateCamera();
+        }
+
+        public void Zoom(float wheel)
+        {
+            if(Walker!=null || Atlas?.Growth!=null || Atlas?.CityModel!=null || Mathf.Abs(wheel)<=.001f) return;
+            double bed=LocalBed();
+            double h=Math.Max(MinHeight,AltitudeMeters-bed)*Math.Exp(-wheel*WheelExponent);
+            // Temporary cut between exaggerated relief and metre-scale flight.
+            // The wheel follows the centre of the view. F follows the pin.
+            if(Atlas?.InRelief==true && h<400000)
+            {
+                FlyCity(Normal);
+                return;
+            }
+            double minimum=Flight!=null ? 3 : Atlas?.Layer==AtlasLayer.Relief ? 400000 : Mapping ? 2000 : MinHeight;
+            AltitudeMeters=Flight!=null ? FlightHeight(bed+h) : bed+Math.Clamp(h,minimum,Mapping ? 6*PlanetDetail.EarthRadiusMeters : MaxHeight);
+        }
+
+        public void ToggleTools()
+        {
+            dragging=false;
+            if(Mapping) { ReturnFromAtlas(); return; }
+            ToolsOpen=!ToolsOpen;
+            if(ToolsOpen)
+            {
+                showDemos=false;
+                lookWasPaused=movementLookPaused;
+                if(movementMode) PauseMovementLook();
+            }
+            else if(movementMode && !lookWasPaused) ResumeMovementLook();
         }
 
         public void SetAtlas(AtlasLayer layer)
@@ -180,8 +238,10 @@ namespace FinityDemo
             dragging=false;
             if(layer!=AtlasLayer.Off)
             {
-                EndExploration();
+                if(!Mapping) RememberCity();
+                ToolsOpen=false;
                 if(movementMode) SetMovementMode(false);
+                CloseScene();
                 Atlas ??= new AtlasView(this,SphericalRoadNetwork.Instance,proxy.GetComponent<Renderer>().sharedMaterial);
                 if(!Mapping)
                 {
@@ -208,7 +268,7 @@ namespace FinityDemo
         {
             if (double.IsNaN(meters) || double.IsInfinity(meters)) throw new ArgumentOutOfRangeException(nameof(meters));
             StopWalking();
-            AltitudeMeters = Math.Clamp(meters, MinHeight, MaxHeight);
+            AltitudeMeters = Flight!=null ? FlightHeight(meters) : Math.Clamp(meters, MinHeight, MaxHeight);
             UpdateCamera();
         }
 
@@ -221,6 +281,7 @@ namespace FinityDemo
 
         void ResumeMovementLook()
         {
+            ToolsOpen=false;
             movementLookPaused = false;
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
@@ -228,157 +289,16 @@ namespace FinityDemo
 
         public bool MovementMode => movementMode;
 
-        public void StartRampWalk()
+        SceneContent content;
+        public BridgeStream Viaducts => content?.Roads;
+        public CityStream Flight => (content as PlayWorld)?.City;
+        Material PlanetMaterial => proxy.GetComponent<Renderer>().sharedMaterial;
+
+        void CloseScene()
         {
-            EndExploration();
-            var world = SphericalRoadNetwork.Instance;
-            if (world == null) throw new InvalidOperationException("Ground partition is not ready");
-            var site = RampSite.Locate(world.Cells);
             StopWalking();
-            SetMovementMode(true);
-            radial = site.SurfacePoint(0,-34).Unit;
-            heading = Tangent(site.Forward,radial);
-            movementPitchDegrees = -3;
-            Walker = new PlanetWalker(world.Cells,Space,radial);
-            Ramp = new RampSite(world.Cells,site,Walker,Space);
-            Physics.SyncTransforms();
-            ReadWalker();
-            ResumeMovementLook();
-            UpdateCamera();
-        }
-
-        public void StartBridgeWalk(BridgeArc arc,double station,double across=0,bool below=false)
-        {
-            EndExploration();
-            StopWalking();
-            SetMovementMode(true);
-            radial = arc.Point(station,across).Unit;
-            heading = arc.Right.Cross(radial).Unit;
-            movementPitchDegrees = below ? 24 : -5;
-            double height = below ? 0 : arc.Height;
-            Space.Follow(radial);
-            FollowBridges(radial*(PlanetDetail.EarthRadiusMeters+height));
-            Walker = new PlanetWalker(SphericalRoadNetwork.Instance.Cells,Space,radial,height);
-            ReadWalker();
-            ResumeMovementLook();
-            UpdateCamera();
-        }
-
-        public void VisitTransfer(bool survey=false)
-        {
-            EndExploration();
-            var world=SphericalRoadNetwork.Instance;
-            var site=world.Bridges.Transfer.Frame;
-            StopWalking();
-            SetMovementMode(true);
-            var eye=site.ToGlobal(survey ? new Vector3(290,165,-65) : new Vector3(-TransferPier.Lane,0,-24));
-            radial=eye.Unit;
-            heading=Tangent(survey ? site.ToGlobal(Vector3.up*150)-eye : site.Forward,radial);
-            movementPitchDegrees=survey ? -3 : 2;
-            AltitudeMeters=eye.Length-PlanetDetail.EarthRadiusMeters;
-            Space.Follow(radial);
-            FollowBridges(eye);
-            if(!survey)
-            {
-                Walker=new PlanetWalker(world.Cells,Space,radial);
-                ReadWalker();
-            }
-            ResumeMovementLook();
-            UpdateCamera();
-        }
-
-        public void Explore(PlanetVector location)
-        {
-            var world=SphericalRoadNetwork.Instance;
-            var selected=location.Unit;
-            var frame=new PlanetFrame(selected,new PlanetVector(0,1,0));
-            double altitude=Math.Clamp(0.67*world.Plan.Query(selected).ThicknessKm*1000+700,1350,6100);
-            Survey(frame.Origin,frame.SurfacePoint(0,-720,altitude));
-            Infill ??= new InfillStream(world,Space);
-            UpdateCamera();
-        }
-
-        public void EndExploration()
-        {
-            Infill?.Dispose();
-            Infill=null;
-        }
-
-        public void VisitDistrict(int index)
-        {
-            EndExploration();
-            var d=SphericalRoadNetwork.Instance.Districts.All[index];
-            var eye=index==0 ? d.Point(5700,-12600,12400) : index==2 ? d.Point(510,-715,590) : d.Point(1200,-1720,1840);
-            if(index>=3) eye=d.Point(2260,-3030,2730);
-            Survey(d.Point(0,0,index==0 ? -600 : index==2 ? 64 : 300),eye);
-        }
-
-        public void StartQuarryWalk()
-        {
-            EndExploration();
-            var world=SphericalRoadNetwork.Instance;
-            var mine=world.Districts.All[0];
-            StopWalking();
-            SetMovementMode(true);
-            District?.InspectEra(5);
-            route=new RouteGuide(mine);
-            radial=mine.Point(8890,0).Unit;
-            heading=Tangent(mine.Frame.Right*(-1),radial);
-            movementPitchDegrees=-15;
-            AltitudeMeters=PlanetWalker.EyeHeight;
-            UpdateCamera();
-            Walker=new PlanetWalker(world.Cells,Space,radial);
-            ReadWalker();
-            ResumeMovementLook();
-            UpdateCamera();
-        }
-
-        public void StartCityWalk()
-        {
-            EndExploration();
-            var site=SphericalRoadNetwork.Instance.Plan.Belt.Sites[3];
-            District?.InspectEra(5);
-            StartBridgeWalk(site.Trunk,site.Station,143);
-            route=new RouteGuide(SphericalRoadNetwork.Instance.Districts.All[1]);
-            heading=Tangent(site.Frame.Right,radial);
-            movementPitchDegrees=-4;
-            UpdateCamera();
-        }
-
-        public void VisitBridge(int tier,bool below=false)
-        {
-            var (arc,s) = SphericalRoadNetwork.Instance.Bridges.Crossing(tier);
-            double entry = s-(below ? 155 : 390);
-            if (tier==0 && !below) entry = Math.Round(entry/1000)*1000-9;
-            StartBridgeWalk(arc,entry,below ? 0 : arc.Width*0.5-7,below);
-        }
-
-        public void VisitBend()
-        {
-            var arc = SphericalRoadNetwork.Instance.Bridges.RailPreview;
-            StartBridgeWalk(arc,arc.Length-arc.BendEntry,arc.Width*0.5-7);
-        }
-
-        public void SurveyBridge(bool junction)
-        {
-            EndExploration();
-            var atlas=SphericalRoadNetwork.Instance.Bridges;
-            if(junction)
-            {
-                var arc=atlas.RailPreview;
-                Survey(arc.Point(arc.Length),arc.Point(arc.Length-750,350,1030));
-                return;
-            }
-            var (low,s)=atlas.Crossing(2);
-            Survey(low.Point(s),low.Point(s-490,-390,255));
-        }
-
-        public void SurveyFlyover()
-        {
-            EndExploration();
-            var arc=SphericalRoadNetwork.Instance.Bridges.RailPreview;
-            double s=(arc.FlyStart+arc.FlyEnd)*0.5;
-            Survey(arc.Point(s),arc.Point(s-420,520,245));
+            content?.Dispose();
+            content=null;
         }
 
         void Survey(PlanetVector target,PlanetVector eye)
@@ -393,18 +313,7 @@ namespace FinityDemo
             UpdateCamera();
         }
 
-        void FollowBridges(PlanetVector position)
-        {
-            if(Mapping)
-            {
-                Viaducts?.Follow(Normal*(PlanetDetail.EarthRadiusMeters+InitialHeight));
-                return;
-            }
-            var world = SphericalRoadNetwork.Instance;
-            if (!Application.isPlaying || world==null || proxy==null) return;
-            Viaducts ??= new BridgeStream(world.Bridges,Space,proxy.GetComponent<Renderer>().sharedMaterial);
-            Viaducts.Follow(position);
-        }
+        void FollowBridges(PlanetVector position) => Viaducts?.Follow(position,Flight!=null);
 
         public void SetWalking(bool enabled)
         {
@@ -418,15 +327,13 @@ namespace FinityDemo
                 // Select the first solid surface below the eye. This also
                 // handles negative elevations and covered streets.
                 double level=0;
-                if(District?.Current!=null)
-                {
-                    var frame=Space.Frame;
-                    var ray=new Ray(frame.ToLocal(PositionMeters),frame.ToLocalDirection(radial*(-1)));
-                    if(District.Collider.Raycast(ray,out var hit,50000))
-                        level=frame.ToGlobal(hit.point).Length-PlanetDetail.EarthRadiusMeters;
-                }
-                if(Infill!=null) level=Math.Max(level,Infill.SurfaceBelow(PositionMeters));
-                Walker = new PlanetWalker(world.Cells,Space,radial,level);
+                Flight?.WalkingAt(PositionMeters,true);
+                Physics.SyncTransforms();
+                var frame=Space.Frame;
+                var ray=new Ray(frame.ToLocal(PositionMeters),frame.ToLocalDirection(radial*(-1)));
+                if(Physics.Raycast(ray,out var hit,50000))
+                    level=frame.ToGlobal(hit.point).Length-PlanetDetail.EarthRadiusMeters;
+                Walker = new PlanetWalker(world.Cells,Space,radial,level,content?.GroundFilter,Flight);
                 ReadWalker();
             }
             else StopWalking();
@@ -444,11 +351,7 @@ namespace FinityDemo
 
         void StopWalking()
         {
-            StudyHour=null;
-            route=null;
-            returnStatus=null;
-            Ramp?.Dispose();
-            Ramp = null;
+            EndWalkTools();
             Walker?.Dispose();
             Walker = null;
         }
@@ -461,18 +364,14 @@ namespace FinityDemo
             previousMouse = Input.mousePosition;
             if (enabled)
             {
-                previousCursorLockState = Cursor.lockState;
-                previousCursorVisible = Cursor.visible;
-                movementLookPaused = false;
-                Cursor.lockState = CursorLockMode.Locked;
-                Cursor.visible = false;
+                CaptureMovement();
                 ReadFrame(out _, out heading, out var forward);
                 radial = forward * -1;
                 movementPitchDegrees = -90;
             }
             else
             {
-                StopWalking();
+                CloseScene();
                 if(AltitudeMeters<MinHeight) AltitudeMeters=2000;
                 var right = radial.Cross(heading).Unit;
                 SetDoubleRotationFromFrame(right.X, right.Y, right.Z, heading.X, heading.Y, heading.Z,
@@ -495,12 +394,7 @@ namespace FinityDemo
 
         static PlanetVector Tangent(PlanetVector v, PlanetVector normal) => (v - normal * v.Dot(normal)).Unit;
 
-        double LocalBed()
-        {
-            if(!movementMode || District?.Current?.Sample!=0) return 0;
-            var p=District.Current.Local(PositionMeters);
-            return Quarry.Level(p.x,p.z);
-        }
+        double LocalBed() => content?.GroundLevel(PositionMeters) ?? 0;
 
         public void MoveOnSurface(Vector2 input, double deltaTime)
         {
@@ -516,12 +410,26 @@ namespace FinityDemo
             if (length == 0) return;
             var direction = (radial.Cross(heading) * x + heading * z).Unit;
             double clearance=AltitudeMeters-LocalBed();
-            double distance = Math.Max(MinHeight,clearance) * MovementSpeedPerAltitude * deltaTime * Math.Min(1, length);
+            double speed=Flight!=null ? FlightSpeed : Math.Max(MinHeight,clearance)*MovementSpeedPerAltitude;
+            double distance = speed * deltaTime * Math.Min(1, length);
             double angle = distance / (PlanetDetail.EarthRadiusMeters + AltitudeMeters);
             double sin = Math.Sin(angle), cos = Math.Cos(angle);
             var axis = radial.Cross(direction).Unit;
-            radial = (radial * cos + direction * sin).Unit;
-            if(AltitudeMeters<MinHeight) AltitudeMeters=Math.Max(AltitudeMeters,LocalBed()+MinHeight);
+            var next=(radial*cos+direction*sin).Unit;
+            if(Flight!=null && AltitudeMeters<0)
+            {
+                // Sample the swept path even on a low frame rate. A rock rib
+                // between two chambers can be much thinner than one fly step.
+                int steps=(int)Math.Ceiling(distance/.5);
+                for(int i=1;i<=steps;i++)
+                {
+                    var n=(radial+(next-radial)*((double)i/steps)).Unit;
+                    if(!Flight.Air(n,AltitudeMeters,out var low,out var high) ||
+                        AltitudeMeters<low+.3 || AltitudeMeters>high-.3) return;
+                }
+            }
+            radial=next;
+            if(Flight==null && AltitudeMeters<MinHeight) AltitudeMeters=Math.Max(AltitudeMeters,LocalBed()+MinHeight);
             heading = Tangent(heading.Rotated(axis, sin, cos), radial);
         }
 
@@ -678,15 +586,14 @@ namespace FinityDemo
             ReadFrame(out var right, out var up, out var forward);
             Right = right; Up = up; Forward = forward;
             Normal = movementMode ? radial : forward * -1;
+            Atlas?.FollowRelief();
             if (Space == null) Space = new PlanetSpace(Normal, movementMode ? heading : up);
             else Space.Follow(Normal);
-            FollowBridges(PositionMeters);
-            if(Application.isPlaying && SphericalRoadNetwork.Instance!=null && proxy!=null)
+            var world=SphericalRoadNetwork.Instance;
+            if(Application.isPlaying && world!=null && proxy!=null && !Mapping)
             {
-                District ??= new DistrictStream(Space,SphericalRoadNetwork.Instance.Districts,
-                    proxy.GetComponent<Renderer>().sharedMaterial);
-                District.Follow(PositionMeters,Mapping);
-                Infill?.Follow(PositionMeters);
+                content ??= new PlayWorld(world,Space,PlanetMaterial);
+                content.Follow(PositionMeters,movementMode,Walker!=null);
             }
             var frame = Space.Frame;
             transform.SetPositionAndRotation(frame.ToLocal(PositionMeters),
@@ -695,7 +602,7 @@ namespace FinityDemo
             if (viewCamera == null || proxy == null) return;
             float height = (float)AltitudeMeters;
             // A person standing on the 300 m deck still needs centimetre near clipping.
-            viewCamera.nearClipPlane = Mathf.Max(0.03f, (height - 1000f) * 0.01f);
+            viewCamera.nearClipPlane = Flight!=null ? (Walker!=null ? .03f : .35f) : Mathf.Max(0.03f, (height - 1000f) * 0.01f);
             viewCamera.farClipPlane = height * 1.1f + (float)(2 * PlanetDetail.EarthRadiusMeters);
             float tan = Mathf.Tan(viewCamera.fieldOfView * Mathf.Deg2Rad * 0.5f);
             float distance = Mathf.Max(1, 2 * viewCamera.nearClipPlane);
@@ -710,13 +617,9 @@ namespace FinityDemo
                     sun.transform.parent.rotation = Quaternion.Inverse(frame.Rotation);
                     lightFrameOrigin = frame.Origin;
                 }
-                var direction=StudyHour.HasValue && District?.Current?.Sample==1 ?
-                    LightAt(District.Current,StudyHour.Value).Float : sun.transform.localRotation*Vector3.back;
+                var sunlight=sun.transform.localRotation*Vector3.back;
+                var direction=content?.Illuminate(sunlight) ?? sunlight;
                 Shader.SetGlobalVector("_PlanetLightDirection", direction);
-                Ramp?.UpdateSun(direction);
-                District?.SetLight(direction);
-                Infill?.SetLight(direction);
-                Viaducts?.UpdateSun(direction,District);
                 Shader.SetGlobalColor("_PlanetSunColor", sun.enabled ? sun.color * sun.intensity : Color.black);
             }
             Shader.SetGlobalFloat("_PlanetAmbientLight", 0.08f);
@@ -726,12 +629,7 @@ namespace FinityDemo
         {
             Atlas?.Dispose();
             Atlas=null;
-            StopWalking();
-            EndExploration();
-            District?.Dispose();
-            District=null;
-            Viaducts?.Dispose();
-            Viaducts = null;
+            CloseScene();
             dragging = false;
             if (movementMode)
             {
@@ -749,93 +647,29 @@ namespace FinityDemo
         {
             Vector3 mouse = Input.mousePosition;
             if(Mapping) return Atlas.OverPanel(mouse);
-            return mouse.x >= 12f && mouse.x <= 442f && Screen.height - mouse.y >= 12f
-                && Screen.height - mouse.y <= (District?.Current?.Sample==1 ? 278f : 248f);
+            return ToolsOpen;
         }
 
-        RouteGuide route;
         void OnGUI()
         {
-            if(Walker!=null && route!=null && District?.Current==route.Plan)
-                route.Draw(Walker.Feet,heading);
+            if(initialView)
+            {
+                GUI.DrawTexture(new Rect(0,0,Screen.width,Screen.height),Texture2D.blackTexture);
+                GUI.Box(new Rect(Screen.width*.5f-135,Screen.height*.5f-20,270,40),"FINITY    /    Building the city...");
+                return;
+            }
+            if(ToolsOpen) { DrawTools(); return; }
+            DrawGuide();
             if(Mapping)
             {
                 Atlas.Draw();
                 return;
             }
-            GUILayout.BeginArea(new Rect(12f, 12f, 430f, District?.Current?.Sample==1 ? 266f : 236f), GUI.skin.box);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Finity | Spherical preview");
-            GUI.enabled = SphericalRoadNetwork.Instance!=null;
-            if(GUILayout.Button("World atlas   [M]")) SetAtlas(AtlasLayer.Resources);
-            GUI.enabled=true;
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button(movementMode ? "Orbit mode" : "Movement mode"))
-                SetMovementMode(!movementMode);
-            GUI.enabled = SphericalRoadNetwork.Instance != null;
-            if (GUILayout.Button(Walker == null ? "Walk here" : "Free movement"))
-                SetWalking(Walker == null);
-            if (GUILayout.Button(Ramp == null ? "Ramp walk" : "Restart ramp"))
-                StartRampWalk();
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("100 m")) VisitBridge(2);
-            if (GUILayout.Button("200 m")) VisitBridge(1);
-            if (GUILayout.Button("300 m")) VisitBridge(0);
-            if (GUILayout.Button("Below")) VisitBridge(2,true);
-            if (GUILayout.Button("Crossing")) SurveyBridge(false);
-            if (GUILayout.Button("Junction")) SurveyBridge(true);
-            if (GUILayout.Button("Bend")) VisitBend();
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            GUI.enabled = SphericalRoadNetwork.Instance?.Bridges.Transfer!=null;
-            if (GUILayout.Button("Transfer 02   |   Ground entrance")) VisitTransfer();
-            if (GUILayout.Button("Tower view")) VisitTransfer(true);
-            GUI.enabled = SphericalRoadNetwork.Instance?.Bridges.RailPreview!=null;
-            if (GUILayout.Button("Flyover")) SurveyFlyover();
-            GUI.enabled = true;
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            GUI.enabled=SphericalRoadNetwork.Instance!=null;
-            if(GUILayout.Button("Open cut")) VisitDistrict(0);
-            if(GUILayout.Button("Terraces")) VisitDistrict(1);
-            if(GUILayout.Button("Old city")) VisitDistrict(2);
-            if(GUILayout.Button("F04  |  Walk")) StartCityWalk();
-            if(GUILayout.Button("Pit walk")) StartQuarryWalk();
-            GUI.enabled=true;
-            GUILayout.EndHorizontal();
-            ReturnButtons();
-            if(District?.Current?.Sample==1) SunControls();
-            if (Ramp != null && SphericalRoadNetwork.Instance != null)
-            {
-                var id = SphericalRoadNetwork.Instance.Cells.GetCellId(Walker.Feet);
-                GUILayout.Label($"Eye: {AltitudeMeters:F2} m  |  Root: {id.Ancestor(1).Path:X2}  |  Cell: {id}");
-            }
-            else GUILayout.Label(Walker == null ? $"Altitude: {AltitudeMeters:N1} m | Wheel: exponential altitude"
-                : $"Walking  |  Eye: {AltitudeMeters:F2} m  |  Ground cells: {Walker.Stream.Active.Count}");
-            GUILayout.Label(movementMode
-                ? (movementLookPaused
-                    ? "Esc released mouse | Click outside controls to resume"
-                    : "Mouse: look | WASD: move | Esc: release mouse")
-                : "LMB-drag: orbit | Wheel: exponential altitude");
-            if(District?.Current!=null)
-            {
-                var d=District.Current;
-                var p=d.Local(Walker==null ? PositionMeters : Walker.Feet);
-                var ground=d.Footing(p.x,p.z,p.y);
-                var stats=District.Summary;
-                GUILayout.Label(returnStatus ?? (Walker==null ?
-                    $"{d.Id}   |   Era {District.Era}    {stats.Count} volumes    {stats.Footprint/1e6:F2} km²    {stats.Removed} removed" :
-                    $"{d.Id}   |   {ground?.Id ?? "District"}    {p.y:F1} m"));
-            }
-            else if(Infill!=null)
-                GUILayout.Label($"Survey   |   {Infill.Count} cells   {Infill.Volumes} volumes   {Infill.Colliders} colliders   M to exit");
-            else if (Viaducts?.PierCollider!=null && Walker!=null)
-                GUILayout.Label("Transfer 02    |    Yellow: stairs / bridges    |    Blue: spiral ramp");
-            else GUILayout.Label(Ramp == null ? SphericalRoadNetwork.Status
-                : "Transfer 01    |    Left: upper deck +6 m    |    Right: underpass");
-            GUILayout.EndArea();
+            if(Flight!=null) DrawFlight();
+            if(!DrawSceneBadge() && (!hideFlightPanel || movementLookPaused))
+                GUI.Box(new Rect(16,Screen.height-46,movementLookPaused ? 248 : 112,28),
+                    movementLookPaused ? "Click to resume     /     M   Menu" : "M    Menu");
         }
+
     }
 }

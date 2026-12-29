@@ -11,8 +11,14 @@ namespace FinityDemo
         public readonly PlanetVector Start, End, Forward, Right, Middle;
         readonly double cap;
         internal readonly Corner[] Corners = new Corner[4];
-        internal TransferPier.Dock Gate;
-        internal double CityGate=double.NegativeInfinity;
+        internal sealed class Access
+        {
+            public readonly int Side;
+            public readonly double Station,HalfWidth;
+            public Access(int side,double station,double halfWidth)
+            { Side=side; Station=station; HalfWidth=halfWidth; }
+        }
+        internal Access Gate;
 
         internal BridgeArc(int tier,int a,int b,PlanetVector start,PlanetVector end)
         {
@@ -99,8 +105,6 @@ namespace FinityDemo
     {
         readonly List<BridgeArc> arcs=new List<BridgeArc>();
         public IReadOnlyList<BridgeArc> Arcs => arcs;
-        public TransferPier Transfer { get; private set; }
-        public BridgeArc RailPreview { get; private set; }
         readonly Dictionary<(int,PlanetVector),List<BridgeArc>> ends=new Dictionary<(int,PlanetVector),List<BridgeArc>>();
 
         internal void Add(int tier,int a,int b,PlanetVector start,PlanetVector end)
@@ -141,42 +145,7 @@ namespace FinityDemo
                 }
             }
             ends.Clear();
-            Transfer=TransferPier.Locate(arcs);
-            var sun=new PlanetVector(0.410,0.574,-0.709);
-            foreach(var arc in arcs)
-            {
-                if(!arc.IsRail) continue;
-                arc.PlanApproaches();
-                if(arc.Tier==0 && arc.HasFlyover && arc.End.Dot(sun)>0.46 &&
-                    arc.End.Dot(sun)<0.76 && arc.Turns[3].Trim>850 && arc.Turns[3].Trim<1300 &&
-                    arc.Turns[2].Trim<1200 && arc.Turns[2].Trim>710)
-                    RailPreview ??= arc;
-            }
-            RailPreview ??= arcs.Find(a=>a.HasFlyover && a.End.Dot(sun)>0.4);
-        }
-
-        // Pick an actual daylight crossing for the preview. No additional roads
-        // are inserted to stage the view.
-        public (BridgeArc arc,double station) Crossing(int tier)
-        {
-            if ((uint)tier>=PlanetDetail.NonPartitioningTransportLayers)
-                throw new ArgumentOutOfRangeException(nameof(tier));
-            var sun=new PlanetVector(0.410,0.574,-0.709);
-            foreach (var a in arcs)
-            {
-                if(a.Tier!=tier || a.Length<30000 || Math.Abs(a.Middle.Dot(sun)-0.54)>0.14) continue;
-                foreach (var b in arcs)
-                {
-                    if(b.Tier!=(tier==0 ? 1 : tier-1) || a.Middle.Dot(b.Middle)<0.85) continue;
-                    var cross=a.Right.Cross(b.Right);
-                    if (cross.LengthSquared<0.55) continue;
-                    var p=cross.Unit*(cross.Dot(a.Middle)>0 ? 1 : -1);
-                    double s=a.Station(p), t=b.Station(p);
-                    if(s>10000 && s<a.Length-10000 && t>2000 && t<b.Length-2000)
-                        return (a,s);
-                }
-            }
-            throw new InvalidOperationException("No interior transport crossing");
+            foreach(var arc in arcs) if(arc.IsRail) arc.PlanApproaches();
         }
     }
 }

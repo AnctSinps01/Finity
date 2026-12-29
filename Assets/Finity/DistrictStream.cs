@@ -9,7 +9,9 @@ namespace FinityDemo
     {
         readonly PlanetSpace space;
         readonly Districts districts;
+        readonly Renderer surface;
         readonly Material planet;
+        Material backdrop;
         Material concrete;
         PlanetAnchor anchor;
         Mesh model;
@@ -36,21 +38,31 @@ namespace FinityDemo
             Load(d,era);
         }
 
-        public DistrictStream(PlanetSpace space,Districts districts,Material planet)
+        public DistrictStream(PlanetSpace space,Districts districts,Renderer surface)
         {
             this.space=space;
             this.districts=districts;
-            this.planet=planet;
+            this.surface=surface;
+            planet=surface.sharedMaterial;
         }
 
-        public void Follow(PlanetVector eye,bool mapping)
+        public void Follow(PlanetVector eye)
         {
-            var next=mapping ? null : districts.Near(eye);
+            var next=districts.Near(eye);
             if(next!=null && eye.Length-PlanetDetail.EarthRadiusMeters>(next.Sample==0 ? 25500 : 6200)) next=null;
-            if(Current==next) return;
-            Unload();
-            if(next==null) return;
-            Load(next,5);
+            if(Current!=next)
+            {
+                Unload();
+                if(next!=null) Load(next,5);
+            }
+            if(backdrop!=null)
+            {
+                Vector4 cut=space.Frame.ToLocal(Current.Frame.Origin);
+                cut.w=(float)(Quarry.Rim+Quarry.ClipMargin);
+                backdrop.SetVector("_Opening",cut);
+                backdrop.SetFloat("_Radius",(float)PlanetDetail.EarthRadiusMeters);
+                backdrop.SetFloat("_Height",(float)(eye.Length-PlanetDetail.EarthRadiusMeters));
+            }
         }
 
         void Load(DistrictPlan next,int era)
@@ -65,9 +77,8 @@ namespace FinityDemo
             model=new DistrictMesh(next).Build(era);
             if(next.Sample==0)
             {
-                Vector4 q=next.Frame.Up.Float;
-                q.w=(float)((Quarry.Rim+Quarry.ClipMargin)/PlanetDetail.EarthRadiusMeters);
-                planet.SetVector("_Quarry",q);
+                backdrop=new Material(Shader.Find("Finity/QuarryGround"));
+                surface.sharedMaterial=backdrop;
             }
             go.AddComponent<MeshFilter>().sharedMesh=model;
             concrete=new Material(Shader.Find("Finity/District")) {name="District survey concrete"};
@@ -80,14 +91,22 @@ namespace FinityDemo
 
         public void SetLight(Vector3 global)
         {
-            if(Current!=null) concrete.SetVector("_LocalSun",Quaternion.Inverse(space.Frame.Rotation)*global);
+            if(Current==null) return;
+            var local=Quaternion.Inverse(space.Frame.Rotation)*global;
+            concrete.SetVector("_LocalSun",local);
+            if(backdrop!=null) backdrop.SetVector("_LocalSun",local);
         }
 
         void Unload()
         {
             if(anchor!=null)
             {
-                if(planet!=null && Current.Sample==0) planet.SetVector("_Quarry",Vector4.zero);
+                if(backdrop!=null)
+                {
+                    if(surface!=null) surface.sharedMaterial=planet;
+                    GroundSurface.Release(backdrop);
+                    backdrop=null;
+                }
                 anchor.Unbind();
                 anchor.gameObject.SetActive(false);
                 Collider.sharedMesh=null;

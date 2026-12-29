@@ -24,6 +24,7 @@ namespace Finity.Growth
     {
         public readonly int Id, Group, Generation;
         public readonly Part Kind;
+        public readonly Function? PrimaryUse;
         public readonly Box Bounds;
         public readonly IReadOnlyList<int> Supports;
         public Size Scale
@@ -35,9 +36,10 @@ namespace Finity.Growth
             }
         }
 
-        internal Volume(int id,Part kind,Box box,int group,int generation,int[] supports)
+        internal Volume(int id,Part kind,Box box,int group,int generation,int[] supports,Function? primaryUse=null)
         {
             Id=id; Kind=kind; Bounds=box; Group=group; Generation=generation;
+            PrimaryUse=primaryUse;
             Supports=supports.Length==0 ? Array.Empty<int>() : Array.AsReadOnly(supports);
         }
     }

@@ -27,12 +27,13 @@ namespace Finity.Growth
 
         public readonly int Height, Depth, Seed, Levels;
         public readonly bool Mine;
+        public readonly int LocalBatch;
         public readonly double Ground, Retention, Spacing;
         readonly double[] weights = new double[8];
         readonly double[,] shares = new double[4,4];
 
         public GrowthProfile(int height, int depth, int seed, double[] use,
-            bool mine=false, double history=0, double station=0)
+            bool mine=false, double history=0, double station=0, int localPitch=0, int localBatch=0)
         {
             if(height<0 || height>20000) throw new ArgumentOutOfRangeException(nameof(height));
             if(depth<0 || depth>20000) throw new ArgumentOutOfRangeException(nameof(depth));
@@ -50,6 +51,9 @@ namespace Finity.Growth
             Depth=depth;
             Mine=mine;
             Seed=seed;
+            if(localPitch<0 || localPitch>800 || localBatch<0 || localBatch>48)
+                throw new ArgumentException("Invalid local standard");
+            LocalBatch=localBatch;
             double intensity=Math.Clamp((height-150)/1500d,0,1);
             double coverage=0;
             for(int i=0;i<8;i++)
@@ -60,6 +64,7 @@ namespace Finity.Growth
                 Spacing+=w*Rules[i,3];
             }
             Ground=height==0 ? 0 : Math.Clamp(coverage+.04*history+.03*station,.10,.94);
+            if(localPitch>0) Spacing+=(localPitch-Spacing)*.55*(weights[0]+weights[7]);
             Levels=height==0 ? 0 : Math.Max(1,(int)Math.Floor(height/Spacing+.5));
             for(int band=0;band<4;band++)
             {
@@ -74,6 +79,27 @@ namespace Finity.Growth
         }
 
         public double Weight(Function use) => weights[(int)use];
+
+        // Conditional mix for a batch of a given footprint class. The height
+        // factor is common to all uses within that class, so it cancels.
+        // Never consume a layout draw just to annotate a building.
+        internal Function BatchUse(int group,Size size)
+        {
+            uint n=unchecked((uint)Seed+0x9e3779b9u*(uint)group);
+            n=unchecked((n^(n>>16))*0x7feb352du);
+            n=unchecked((n^(n>>15))*0x846ca68bu);
+            n^=n>>16;
+            int column=4+(int)size;
+            double total=0;
+            for(int i=0;i<weights.Length;i++) total+=weights[i]*Rules[i,column];
+            double pick=total*(n/4294967296d);
+            for(int i=0;i<weights.Length;i++)
+            {
+                pick-=weights[i]*Rules[i,column];
+                if(pick<0) return (Function)i;
+            }
+            throw new InvalidOperationException("Missing use for building batch");
+        }
 
         public double Coverage(double z)
         {

@@ -23,8 +23,8 @@ public static class AtlasCheck
 
     static void Audit(WorldPlan plan,PlanetCells cells,BridgeAtlas bridges)
     {
-        var again=new WorldPlan(plan.Seed,bridges);
-        var other=new WorldPlan(plan.Seed+1,bridges);
+        var again=new WorldPlan(new ResourceSurvey(plan.Seed),bridges);
+        var other=new WorldPlan(new ResourceSurvey(plan.Seed+1),bridges);
         int[] uses=new int[8];
         int changed=0;
         float low=10,high=0;
@@ -115,9 +115,8 @@ public static class AtlasCheck
         }
     }
 
-    static void CheckRights(SphericalRoadNetwork world)
+    static void CheckRights(SphericalRoadNetwork world,Districts districts)
     {
-        var districts=world.Districts;
         var city=districts.All[1];
         var lower=city.Footing(350,345,300);
         var upper=city.Footing(350,345,312);
@@ -195,7 +194,7 @@ public static class AtlasCheck
             var atlas=view.Atlas;
             Audit(atlas.Plan,world.Cells,world.Bridges);
             CheckIndustry(atlas.Plan,world.Bridges);
-            CheckRights(world);
+            CheckRights(world,view.Samples.Districts);
             view.SetAltitudeMeters(10500000);
             Require(!atlas.Pick(Vector2.zero),"Sky selected a point");
             Capture("resources");
@@ -208,15 +207,15 @@ public static class AtlasCheck
             atlas.Show(AtlasLayer.Openings);Capture("openings");
             var table=new StringBuilder($"seed {atlas.Plan.Seed}  v{WorldPlan.Version}\nsite\tx\ty\tz\taddress\trole\tkm\tresource\n");
             float max=0;
-            for(int i=0;i<4;i++)
+            for(int i=0;i<3;i++)
             {
                 atlas.Visit(i);
                 var n=atlas.Selection;
                 Require((n-view.Normal).Length<1e-8 && atlas.Pick(Vector2.one*0.5f) && (n-atlas.Selection).Length<1e-8,"Wrong centre");
                 var q=atlas.Reading;
-                table.AppendLine(FormattableString.Invariant($"{i+1}\t{n.X:R}\t{n.Y:R}\t{n.Z:R}\t{atlas.Address}\t{WorldPlan.Functions[q.Function]}\t{q.ThicknessKm:F2}\t{WorldPlan.Resources[q.Resource]}"));
+                table.AppendLine(FormattableString.Invariant($"{i+1}\t{n.X:R}\t{n.Y:R}\t{n.Z:R}\t{atlas.Address}\t{ResourceSurvey.Functions[q.Function]}\t{q.ThicknessKm:F2}\t{WorldPlan.Resources[q.Resource]}"));
                 atlas.Show(i==0 ? AtlasLayer.Resources : AtlasLayer.LandUse);
-                atlas.SetRails(i==3);
+                atlas.SetRails(i==2);
                 Capture("site-"+(i+1));
                 atlas.SetRails(false);
                 mat.SetInt("_PlanMode",99);
@@ -241,7 +240,7 @@ public static class AtlasCheck
                 Capture("works-"+i);
             }
             atlas.StationCut();
-            var station=world.Districts.All[1];
+            var station=view.Samples.Districts.All[1];
             foreach(int era in new[]{2,3,5})
             {
                 atlas.RedrawSection(false,true,era);

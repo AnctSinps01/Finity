@@ -21,7 +21,7 @@ namespace FinityDemo
         public bool Active => Layer!=AtlasLayer.Off;
         PlanetVector saved;
         public UrbanColumn Column { get; private set; }
-        enum Tab { Survey, Freight, Section, Growth, Borders }
+        enum Tab { Survey, Freight, Section, Growth, Borders, Cities }
         Tab tab;
         string SaveKey => $"Finity.Atlas.{Plan.Seed}.{WorldPlan.Version}";
         const double R=PlanetDetail.EarthRadiusMeters;
@@ -34,6 +34,7 @@ namespace FinityDemo
             Hex(0xe7c389),Hex(0x7798ac),Hex(0xa97466),Hex(0x444e60),
             Hex(0x233841),Hex(0x699693),Hex(0xf1c47c),Hex(0xca634b),Hex(0xfff1bc),Hex(0x120e16)
         };
+        internal static Color UseColor(int index)=>Palette[4+index];
         static Color Hex(int rgb) => new Color32((byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb,255);
 
         public AtlasView(OrbitPreviewController view,SphericalRoadNetwork world,Material material)
@@ -41,9 +42,9 @@ namespace FinityDemo
             this.view=view;
             this.world=world;
             this.material=material;
-            Plan=world.Plan;
+            Plan=view.Samples.Plan;
             Administration=world.Administration;
-            maps=new[]{Upload("_PlanGeo",Plan.Geo),Upload("_PlanUseA",Plan.UseA),Upload("_PlanUseB",Plan.UseB),Upload("_PlanHistory",Plan.History)};
+            maps=new[]{Upload("_PlanGeo",world.Plan.Geo),Upload("_PlanUseA",world.Plan.UseA),Upload("_PlanUseB",world.Plan.UseB),Upload("_PlanHistory",world.Plan.History)};
             var centres=new Vector4[4];
             var data=new Vector4[4];
             for(int i=0;i<4;i++)
@@ -70,7 +71,7 @@ namespace FinityDemo
         static bool Parse(string s,out double v) => double.TryParse(s,NumberStyles.Float,CultureInfo.InvariantCulture,out v);
         Texture2D Upload(string name,Color32[] data)
         {
-            var t=new Texture2D(WorldPlan.Width,WorldPlan.Height,TextureFormat.RGBA32,false,true)
+            var t=new Texture2D(ResourceSurvey.Width,ResourceSurvey.Height,TextureFormat.RGBA32,false,true)
             {
                 name=name, wrapModeU=TextureWrapMode.Repeat,wrapModeV=TextureWrapMode.Clamp,filterMode=FilterMode.Bilinear
             };
@@ -82,6 +83,8 @@ namespace FinityDemo
 
         public void Show(AtlasLayer layer)
         {
+            if(layer>=AtlasLayer.Zoning) { OpenCities(layer); return; }
+            if(tab==Tab.Cities) Switch(Tab.Survey);
             if(layer==AtlasLayer.Administration) { OpenBorders(BorderLevel); return; }
             if(tab==Tab.Borders) Switch(Tab.Survey);
             if(layer==AtlasLayer.Off) Switch(Tab.Survey);
@@ -95,6 +98,7 @@ namespace FinityDemo
         }
         public void Select(PlanetVector p)
         {
+            CloseModel();
             Selection=p.Unit;
             Reading=Plan.Query(Selection);
             Address=world.Cells.GetCellId(Selection);
@@ -103,7 +107,7 @@ namespace FinityDemo
         }
         public void Visit(int index)
         {
-            Select(index==3 ? world.Bridges.Transfer.Frame.Up : Plan.Sample(index));
+            Select(Plan.Sample(index));
             view.FocusAtlas(Selection,2100000);
         }
         void Save()
@@ -118,6 +122,13 @@ namespace FinityDemo
             var camera=view.GetComponent<Camera>();
             double tan=Math.Tan(camera.fieldOfView*Math.PI/360);
             double x=(2*viewport.x-1)*tan*camera.aspect,y=(2*viewport.y-1)*tan;
+            if(InRelief)
+            {
+                var ray=(view.Forward+view.Right*x+view.Up*y).Unit;
+                if(!relief.Hit(view.PositionMeters,ray,out var point)) return false;
+                Select(point);
+                return true;
+            }
             double h=view.AltitudeMeters/R;
             double disc=1-h*(h+2)*(x*x+y*y);
             if(disc<0) return false;
@@ -132,6 +143,11 @@ namespace FinityDemo
             double z=point.Dot(view.Normal),d=1+view.AltitudeMeters/R;
             pixel=default;
             if(z*d<=1) return false;
+            if(InRelief && relief.Hit(default,point,out var surface))
+            {
+                point=surface*(1/R);
+                z=point.Dot(view.Normal);
+            }
             double scale=Screen.height/(2*(d-z)*Math.Tan(cam.fieldOfView*Math.PI/360));
             pixel=new Vector2((float)(Screen.width*0.5+scale*point.Dot(view.Right)),
                               (float)(Screen.height*0.5-scale*point.Dot(view.Up)));
@@ -145,7 +161,7 @@ namespace FinityDemo
         public bool OverPanel(Vector3 p)
         {
             var at=new Vector2(p.x,Screen.height-p.y)/Scale;
-            return tab==Tab.Growth || new Rect(14,14,W,H).Contains(at) || (tab==Tab.Section && Chart!=null && PlotArea.Contains(at));
+            return tab==Tab.Growth || CityModel!=null || new Rect(14,14,W,H).Contains(at) || (tab==Tab.Section && Chart!=null && PlotArea.Contains(at));
         }
         static readonly Color ink=Hex(0xecf0e9),muted=Hex(0x9aabb0),amber=Hex(0xf1c47c),panel=Hex(0x10191e);
         GUIStyle label;
@@ -187,7 +203,7 @@ namespace FinityDemo
             }
             var matrix=GUI.matrix;
             GUI.matrix=Matrix4x4.Scale(new Vector3(Scale,Scale,1));
-            if(tab==Tab.Growth)
+            if(tab==Tab.Growth || CityModel!=null)
             {
                 Fill(new Rect(0,0,Screen.width/Scale,Screen.height/Scale),Hex(0x081116));
                 var offset=new Vector3((Screen.width/Scale-GrowthArea.xMax-14)*.5f,(Screen.height/Scale-H-28)*.5f,0);
@@ -197,12 +213,27 @@ namespace FinityDemo
             Fill(new Rect(0,0,W,H),panel);
             Fill(new Rect(0,0,W,2),amber);
             Text(14,12,"FINITY   /   ATLAS",ink,16,true);
-            if(Button(198,10,64,"Exit  M")) view.SetAtlas(AtlasLayer.Off);
+            if(Button(198,10,64,"Exit  M"))
+            {
+                GUI.EndGroup();
+                GUI.matrix=matrix;
+                view.ToggleTools();
+                return;
+            }
             if(Button(14,46,59,"Survey",tab==Tab.Survey)) Switch(Tab.Survey);
             if(Button(77,46,59,"Freight",tab==Tab.Freight)) Switch(Tab.Freight);
             if(Button(140,46,59,"Section",tab==Tab.Section)) Switch(Tab.Section);
             if(Button(203,46,59,"Growth",tab==Tab.Growth)) OpenGrowth(sample);
             Fill(new Rect(14,82,248,1),Hex(0x35434a));
+            if(tab==Tab.Cities)
+            {
+                DrawCities();
+                GUI.EndGroup();
+                if(cityCut!=null) DrawGrowthChart(cityCut,"PIN    /    SECTION");
+                else if(CityModel!=null) DrawModel();
+                GUI.matrix=matrix;
+                return;
+            }
             if(tab==Tab.Borders)
             {
                 DrawBorders();
@@ -214,7 +245,7 @@ namespace FinityDemo
             {
                 DrawGrowthPanel();
                 GUI.EndGroup();
-                DrawGrowthChart();
+                DrawGrowthChart(Growth,$"0{sample+1}     {Studies[sample].ToUpperInvariant()}    /    SECTION");
                 GUI.matrix=matrix;
                 return;
             }
@@ -224,7 +255,7 @@ namespace FinityDemo
             Fill(new Rect(14,458,248,1),Hex(0x35434a));
             Text(14,472,$"SURVEY AREA   {Reading.Region:000}     /     {Address}",amber,12,true);
             Text(14,494,FormattableString.Invariant($"{Math.Asin(Math.Clamp(Selection.Y,-1,1))*180/Math.PI:F4}° lat    {Math.Atan2(Selection.Z,Selection.X)*180/Math.PI:F4}° lon"),muted);
-            Text(14,518,WorldPlan.Functions[Reading.Function],ink,18,true);
+            Text(14,518,ResourceSurvey.Functions[Reading.Function],ink,18,true);
             Text(177,519,$"{Reading.ThicknessKm:F2} km",amber,15,true);
             Text(14,548,Reading.Reason,muted,11);
             Text(14,569,$"{WorldPlan.Forms[Reading.Form]}   /   {WorldPlan.Ages[Reading.Age]}   {Reading.Site?.Id}",ink,11);
@@ -243,6 +274,7 @@ namespace FinityDemo
 
         public void Dispose()
         {
+            DisposeCities();
             Growth?.Dispose();
             Growth=null;
             Chart?.Dispose();

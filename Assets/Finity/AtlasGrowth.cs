@@ -62,7 +62,7 @@ namespace FinityDemo
             }
             Fill(new Rect(14,471,248,1),Hex(0x35434a));
             var hit=g.Selected;
-            Text(14,485,hit==null ? (below ? "ROCK" : "OPEN AIR") : $"{hit.Kind.ToString().ToUpperInvariant()}    /    #{hit.Id}",amber,11,true);
+            Text(14,485,hit==null ? (below ? "ROCK" : "OPEN AIR") : $"{(hit.PrimaryUse?.ToString() ?? hit.Kind.ToString()).ToUpperInvariant()}    /    #{hit.Id}",amber,11,true);
             if(hit!=null)
             {
                 var b=hit.Bounds;
@@ -89,13 +89,12 @@ namespace FinityDemo
             Text(14,637,"Study only    /    Independent of map pin",muted,11);
         }
 
-        void DrawGrowthChart()
+        void DrawGrowthChart(GrowthChart g,string title)
         {
             var frame=GrowthArea;
             GUI.BeginGroup(frame);
             Fill(new Rect(0,0,frame.width,H),panel);
             Fill(new Rect(0,0,frame.width,2),amber);
-            var g=Growth;
             float w=frame.width-82;
             var section=new Rect(60,53,w,336);
             var map=new Rect(60,472,w,142);
@@ -109,7 +108,7 @@ namespace FinityDemo
                 g.Select(x,y,z);
                 Event.current.Use();
             }
-            Text(16,16,$"0{sample+1}     {Studies[sample].ToUpperInvariant()}    /    SECTION",ink,15,true);
+            Text(16,16,title,ink,15,true);
             Text(frame.width-272,19,$"X    {g.X:N0} m       Y    {g.Y:N0} m       Z    {g.Z:N0} m",amber,11,true);
             GUI.DrawTexture(section,g.Section);
             GUI.DrawTexture(map,g.Map);

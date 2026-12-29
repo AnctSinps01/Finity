@@ -5,7 +5,7 @@ namespace FinityDemo
 {
     public sealed partial class OrbitPreviewController
     {
-        public double? StudyHour { get; private set; }
+        public double? StudyHour { get => Demo?.Hour; private set => Demo.Hour=value; }
         bool timeRunning;
 
         // A controlled lighting study. Use a tilted path, 15 degrees per hour
@@ -19,11 +19,10 @@ namespace FinityDemo
 
         public void VisitSunWindow()
         {
-            EndExploration();
-            StopWalking();
+            BeginTest(DemoKind.District);
             SetMovementMode(true);
             var world=SphericalRoadNetwork.Instance;
-            var d=world.Districts.All[1];
+            var d=Samples.Districts.All[1];
             radial=d.Point(376,0).Unit;
             heading=Tangent(d.Frame.Right,radial);
             movementPitchDegrees=-Math.Atan2(PlanetWalker.EyeHeight,14)*180/Math.PI;

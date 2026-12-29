@@ -8,6 +8,7 @@ Shader "Finity/AnalyticPlanet"
             Cull Off
             ZWrite On
             ZTest LEqual
+            Stencil { Ref 1 ReadMask 1 Comp NotEqual }
             HLSLPROGRAM
             #pragma target 4.5
             #pragma vertex Vert
@@ -19,6 +20,7 @@ Shader "Finity/AnalyticPlanet"
             #include "AdministrativeAtlas.hlsl"
             float _EarthRadiusMeters;
             #include "BridgeLighting.hlsl"
+            #include "CityAir.hlsl"
             int _AuditTransport;
 
             StructuredBuffer<float4> _CellSites;
@@ -29,7 +31,6 @@ Shader "Finity/AnalyticPlanet"
             int _TransportSiteBase0, _TransportSiteBase1, _TransportSiteBase2;
             float _PlanetTanHalfFov, _PlanetAspect;
             float _PlanetAltitudeMeters;
-            float4 _Quarry;
             float3 _PlanetCameraRight, _PlanetCameraUp, _PlanetCameraForward;
             float3 _PlanetRadial, _PlanetRadialLo, _PlanetRadialView;
             float3 _PlanetCameraRightLo, _PlanetCameraUpLo, _PlanetCameraForwardLo;
@@ -206,6 +207,7 @@ Shader "Finity/AnalyticPlanet"
             {
                 float2 screen=(input.uv+_AuditPixelOffset/_ScreenParams.xy)*2.0-1.0;
                 float3 rayLocal=normalize(float3(screen.x*_PlanetTanHalfFov*_PlanetAspect,screen.y*_PlanetTanHalfFov,1));
+                if(_PlanMode==12) discard; // The displaced urban shell supplies its own depth.
                 float3 basis=_PlanetRadial;
                 float groundDistance;
                 float3 groundOffset;
@@ -254,9 +256,6 @@ Shader "Finity/AnalyticPlanet"
                 }
 
                 float3 normal=normalize(basis+_PlanetRadialLo+groundOffset);
-                // The excavated mesh supplies both colour and depth here.
-                if(_PlanMode==0 && _Quarry.w>0 && length(normal-_Quarry.xyz)<_Quarry.w)
-                    groundHit=false;
                 if(groundHit && _PlanMode>0)
                 {
                     if(_PlanMode==7 || _PlanMode==98)
@@ -272,9 +271,26 @@ Shader "Finity/AnalyticPlanet"
                     }
                 }
                 else if(groundHit)
-                    color=RockColor(normal)*SurfaceLighting(normal);
+                    color=float3(.49,.477,.429)*SurfaceLighting(normal);
 
                 float3 ray=mul((float3x3)UNITY_MATRIX_I_V,float3(rayLocal.xy,-rayLocal.z));
+                if(_CityFlying>0 && _PlanMode==0)
+                {
+                    // The same horizontal haze limit on ground and buildings
+                    // conceals the edge of residency, even from high above.
+                    FragmentOutput flight;
+                    if(_PlanetAltitudeMeters<0) groundHit=false;
+                    float d=groundHit ? groundDistance : _ProjectionParams.z;
+                    float3 delta=ray*d;
+                    float3 soil=float3(.39,.39,.37)*(.38+.58*CitySun(_WorldSpaceCameraPos+delta));
+                    flight.color=half4(groundHit ? CityHaze(soil,delta) : CitySky(ray),1);
+                    float4 projected=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*d,1));
+                    flight.depth=saturate(projected.z/projected.w);
+                    #if !UNITY_REVERSED_Z
+                        flight.depth=(flight.depth-UNITY_NEAR_CLIP_VALUE)/(1.0-UNITY_NEAR_CLIP_VALUE);
+                    #endif
+                    return flight;
+                }
                 if(groundHit && _BridgeAir>0 && _PlanMode==0)
                 {
                     float3 p=_WorldSpaceCameraPos+ray*groundDistance;

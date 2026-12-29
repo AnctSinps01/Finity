@@ -16,7 +16,16 @@ internal sealed class TransferWalkCheck
     TransferWalkCheck(OrbitPreviewController view)
     {
         this.view=view;
-        site=SphericalRoadNetwork.Instance.Bridges.Transfer;
+        view.VisitTransfer(true);
+        site=view.TestTower;
+        if(site==null || view.Flight!=null || !view.InTest)
+            throw new Exception("Transfer test was not isolated");
+        for(int level=2;level<=3;level++)
+        {
+            var dock=site.At(level);
+            var actual=dock.Arc.Rail(dock.Station,dock.Side).Point(dock.Side);
+            if((actual-site.Frame.ToGlobal(dock.Exit)).Length>=0.002) throw new Exception("Shifted transfer gate");
+        }
     }
     public static void Run(OrbitPreviewController view) => new TransferWalkCheck(view).Walk();
 
@@ -55,11 +64,10 @@ internal sealed class TransferWalkCheck
 
     void Walk()
     {
-        view.VisitTransfer(true);
         Snap("survey");
         view.VisitTransfer();
         walker=view.Walker;
-        var original=view.Viaducts.PierCollider;
+        var original=view.TowerCollider;
         var verts=original.sharedMesh.vertices;
         Snap("entry",0,14);
         Go(new Vector3(-Lane,Height(0),-Landing));
@@ -100,13 +108,13 @@ internal sealed class TransferWalkCheck
             Go(new Vector3(0,Height(band),End(band)*Radius));
         }
         Go(new Vector3(0,0,-24));
-        if(view.Walker!=walker || original!=view.Viaducts.PierCollider)
+        if(view.Walker!=walker || original!=view.TowerCollider)
             throw new Exception("Unexpected respawn or reload");
         view.SetAltitudeMeters(5000);
-        if(view.Viaducts.PierCollider!=null || original.gameObject.activeSelf)
+        if(view.TowerCollider!=null || original.gameObject.activeSelf)
             throw new Exception("Transfer not unloaded");
         view.VisitTransfer();
-        if(!verts.SequenceEqual(view.Viaducts.PierCollider.sharedMesh.vertices))
+        if(!verts.SequenceEqual(view.TowerCollider.sharedMesh.vertices))
             throw new Exception("Transfer collision changed on reload");
         Debug.Log($"[Transfer] ground - stairs - three decks - spiral - ground, steps={steps} path={path:F1} rebuilt=true");
         Reverse();

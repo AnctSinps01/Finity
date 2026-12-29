@@ -107,8 +107,8 @@ namespace FinityDemo
                 // Split the actual edge, including its collision, at the portal.
                 arc.Edge(s,side,out double lo,out _);
                 arc.Edge(t,side,out double hi,out _);
-                double left=gate.Station-TransferPier.HalfLink;
-                double right=gate.Station+TransferPier.HalfLink;
+                double left=gate.Station-gate.HalfWidth;
+                double right=gate.Station+gate.HalfWidth;
                 double cut=lo<left-1e-5 ? left : right;
                 if(cut>lo+1e-5 && cut<hi-1e-5)
                 {

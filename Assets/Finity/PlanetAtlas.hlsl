@@ -2,41 +2,48 @@
 #define FINITY_ATLAS
 int _PlanMode, _PlanRails;
 sampler2D _PlanGeo, _PlanUseA, _PlanUseB, _PlanHistory;
+Texture2D<float4> _CityA, _CityB, _CityProfile;
 float4 _Works[4], _WorksData[4];
 float4 _TrunkAxis, _TownForward;
 int _PlanBelt;
 float4 _PlanGeo_TexelSize;
 float4 _PlanColors[31];
 
-float RockHash(float3 q)
-{
-    q=frac(q*0.1031);
-    q+=dot(q,q.yzx+33.33);
-    return frac((q.x+q.y)*q.z);
-}
-
-float RockNoise(float3 p)
-{
-    float3 i=floor(p), t=frac(p);
-    t=t*t*(3-2*t);
-    float4 a=float4(RockHash(i),RockHash(i+float3(1,0,0)),RockHash(i+float3(0,1,0)),RockHash(i+float3(1,1,0)));
-    i.z+=1;
-    float4 b=float4(RockHash(i),RockHash(i+float3(1,0,0)),RockHash(i+float3(0,1,0)),RockHash(i+float3(1,1,0)));
-    float4 h=lerp(a,b,t.z);
-    float2 row=lerp(h.xz,h.yw,t.x);
-    return lerp(row.x,row.y,t.y);
-}
-
-float3 RockColor(float3 n)
-{
-    float stone=RockNoise(n*19)*0.55+RockNoise(n*67)*0.3+RockNoise(n*312)*0.15;
-    return lerp(float3(0.38,0.37,0.35),float3(0.69,0.655,0.59),stone);
-}
 
 float AtlasLine(float v)
 {
     float px=max(fwidth(v),1e-5);
     return saturate(0.9-abs(frac(v+0.5)-0.5)/px)*saturate(1-3*px);
+}
+
+// D3D's fast atan2 can move the survey by a few hundred metres. Fold the
+// angle to +/- pi/8 before evaluating atan to float precision.
+float CityAngle(float y,float x)
+{
+    float a=abs(x), b=abs(y);
+    float t=min(a,b)/max(1e-20,max(a,b));
+    bool fold=t>.41421356237;
+    if(fold) t=(t-1)/(t+1);
+    float u=t*t;
+    float angle=t*(1-u*(1./3-u*(1./5-u*(1./7-u*(1./9-u*(1./11-u*(1./13-u/15)))))));
+    if(fold) angle+=.7853981634;
+    if(b>a) angle=1.570796327-angle;
+    if(x<0) angle=3.141592654-angle;
+    return y<0 ? -angle : angle;
+}
+
+// Hardware bilinear filters can quantise the lerp fraction enough to tip
+// a close vote at a boundary. Use the survey's full precision interpolation.
+float4 CitySample(Texture2D<float4> field,float2 uv)
+{
+    int2 size=(int2)_PlanGeo_TexelSize.zw;
+    float2 grid=uv*size-.5;
+    int2 p=(int2)floor(grid);
+    float2 t=frac(grid);
+    int x=(p.x+size.x)%size.x, y=clamp(p.y,0,size.y-1);
+    int r=(x+1)%size.x, b=clamp(p.y+1,0,size.y-1);
+    return lerp(lerp(field[int2(x,y)],field[int2(r,y)],t.x),
+                lerp(field[int2(x,b)],field[int2(r,b)],t.x),t.y);
 }
 
 float3 AtlasColor(float3 n,float facing)
@@ -48,6 +55,40 @@ float3 AtlasColor(float3 n,float facing)
     float4 change=tex2Dlod(_PlanHistory,float4(uv,0,0));
     float4 a=tex2Dlod(_PlanUseA,float4(uv,0,0));
     float4 b=tex2Dlod(_PlanUseB,float4(uv,0,0));
+    if((_PlanMode>=8 && _PlanMode<=11) || _PlanMode==97)
+    {
+        float2 angles=float2(CityAngle(n.z,n.x),CityAngle(n.y,length(n.xz)));
+        uv=(angles*float2(.1591549431,.318309886)+.5)*float2(1,1-_PlanGeo_TexelSize.y)+.5*_PlanGeo_TexelSize.xy;
+        float4 mixA=CitySample(_CityA,uv);
+        float4 mixB=CitySample(_CityB,uv);
+        float2 hd=CitySample(_CityProfile,uv).xy;
+        int role=0;
+        float best=-1,second=-1;
+        [unroll] for(int j=0;j<8;j++)
+        {
+            float q=(j<4 ? mixA : mixB)[j%4];
+            if(q>best) { second=best; best=q; role=j; }
+            else second=max(q,second);
+        }
+        if(_PlanMode==97) return float3(hd/6000.0,role/8.0);
+        float3 col;
+        if(_PlanMode==8)
+        {
+            col=_PlanColors[4+role].rgb*lerp(.61,1,smoothstep(.0,.19,best-second));
+            col*=lerp(.19,1,saturate((hd.x+hd.y)/220));
+        }
+        else
+        {
+            float metres=_PlanMode==9 ? hd.x : _PlanMode==10 ? hd.y : hd.x+hd.y;
+            float t=5*saturate(log2(1+metres/250)/4);
+            int j=min(4,(int)t);
+            col=lerp(_PlanColors[12+j].rgb,_PlanColors[13+j].rgb,t-j);
+            col*=1-.19*AtlasLine(metres/250);
+        }
+        float edge=pow(saturate(1-facing),3);
+        return col*(.97-.33*edge)+float3(.15,.20,.26)*edge+
+            .04*max(AtlasLine(polar.x*24),AtlasLine(polar.y*12));
+    }
     float weight=0;
     int place=0;
     float px=max(1e-7,length(fwidth(n)));

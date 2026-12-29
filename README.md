@@ -1,14 +1,14 @@
 # Finity
 
-Finity 是一个地球尺度的城市漫游原型。可以从全球资源图追到一条 840 公里的产业带，从真实铁路走上新城的二代屋顶，也可以沿运料坡道进入第一座矿坑。当前有五处固定现场，全球以规划数据和三层运输网络为主。
+Finity 是一个地球尺度的城市漫游原型。可以在城市星球上选点飞入跨地块楼群，在同一世界步行、飞行和观察三层交通网。
 
 ## 快速体验
 
 1. 用 Unity Hub 添加仓库根目录，以 Unity **6000.3.6f1** 打开项目。打开空场景，点击 **Play**，预览会自动创建。
-2. 等地块就绪，按 **M**，用 **Survey** 切换六张地图。拖动绕球、滚轮缩放、单击选点。**Freight** 查看货运链，选站后按 **Visit works** 查看现场，**Section** 看两条剖面或自己选点。**M** 或 **Esc** 退出地图。
-3. **Open cut**、**Terraces**、**Old city** 查看三个现场。**F04 | Walk** 走车站环线，**Pit walk** 下坑。屏幕下方给出下一段的方向和距离。操作和实现细节见 [现场手册](ATLAS.md)。
-4. 点 **Tower view** 看三层高架与检修塔的位置关系。
-5. 按 **Esc** 释放鼠标，点 **Transfer 02 | Ground entrance** 到塔前。用鼠标转头、**WASD** 行走。左侧楼梯可通往三层桥面，右侧蓝线引向盘旋坡道。
+2. 开场在全球功能场选出的住宅区上空。鼠标环顾，WASD 飞行，Q/E 升降。**M → Walk here** 在脚下落地，**M → Fly here** 离地。
+3. **M → City globe** 进入城市球面，点选位置按 **F** 飞过去。**M → Use & thickness** 对照八类用途，**M → Demos & tests → Survey atlas** 进入调查图。地图中按 **M** 返回世界。
+4. 在城区按 **G** 对准附近的竖井，**Q** 下降，**E** 上升。用 **M → Walk here** 在井底落脚，飞行时按 **Home** 返回选点。
+5. **M → Demos & tests** 收纳检修塔、车站、矿坑等独立演示。**M → Return to world** 退出演示。详见[现场手册](ATLAS.md)。
 
 接手开发时，先读 [长期创作笔记](VISION.md)，再读 [短期交接](HANDOFF.md)。请勿读取已过期的 `GOALS.md` 和 `STATE.md`。
 
@@ -22,40 +22,28 @@ Unity 6000.3.6f1，内置渲染管线，Shader Model 4.5，Windows 使用 D3D11�
 
 ## 相机模式
 
-默认绕球模式用左键拖动，朝球心观察。左上角 **Movement mode** 进入等高移动，滚轮调整高度。两者切换时保留位置和高度。
+Play 进入统一生成的城区，按 **M** 打开工具。地图模式用左键拖动球面，滚轮调整高度。
 
 **步行**　等地块初始化完成，点 **Walk here** 就能从任意高度落到正下方，视线稍向下。鼠标看向，WASD 行走，速度 2 米/秒，眼睛在角色脚底上方 1.7 米。步行时滚轮不改变高度。按 Esc 暂停并释放鼠标，点面板外恢复，也可以点 **Free movement** 回到等高移动，或点 **Orbit mode** 从当前位置俯视。面板显示当前眼高和已加载地块数。
 
-### 从地面走到 300 米高架
+### 独立测试场 · 从地面走到 300 米高架
 
-点 **Tower view** 看整座检修塔。按 Esc 后点 **Transfer 02 | Ground entrance** 到达塔前。进入楼梯间后不需要再切换模式。
+点 **M → Demos & tests → Tower view** 看整座检修塔。按 **M → Ground entrance** 到达塔前。按 **M → Return to world** 退出测试。进入楼梯间后不需要再切换模式。
 
 1. 从左侧楼梯进入，看到休息平台的黄色箭头就换到旁边一跑，转身继续上。右侧铁门封着楼梯下方的设备间。
 2. 在 100、200、300 米平台可以沿黄色箭头穿过露天桁架连廊，直接走上对应的桥面。要继续上楼，从连廊折返，进门后选向上的一跑。
 3. 沿蓝色箭头可换到塔外盘旋坡道。在最高层面向楼梯间时，向左转开始下坡。中间两站横穿平台后继续沿弯道下行。也可以在地面向右上坡，最后从塔内走楼梯下来。
 
-这是按现有路网选址的一座设施。[TransferPier](Assets/Finity/TransferPier.cs) 用三对运输站点定位，按连廊口到大圆弧的垂足计算对应桥栏开口。[TransferMesh](Assets/Finity/TransferMesh.cs) 生成 118 跑楼梯、每跑 15 级。碰撞面沿踏步中线连续铺设，脚下高度由角色碰撞决定。盘旋坡道按内外圆弧生成三角网，中心线半径 11.5 米，净宽约 3.5 米。三条连廊和塔体共享一个局部锚点，在桥网近场内按距塔约 3.6 公里加载或释放。
+测试使用独立的路网副本。[TransferPier](Assets/Finity/TransferPier.cs) 用三对运输站点定位，按连廊口到大圆弧的垂足计算对应桥栏开口。[TransferMesh](Assets/Finity/TransferMesh.cs) 生成 118 跑楼梯、每跑 15 级。碰撞面沿踏步中线连续铺设，脚下高度由角色碰撞决定。盘旋坡道按内外圆弧生成三角网，中心线半径 11.5 米，净宽约 3.5 米。三条连廊和塔体共享一个局部锚点，在桥网近场内按距塔约 3.6 公里加载或释放。
 
 ### 三层混凝土高架
 
-进入 Play 等待地块就绪。按 Esc 释放鼠标可以切换入口。
+按 **M → Demos & tests** 选择以下入口。
 
 - **Crossing** 飞到 100 米和 200 米两条实际线路的交叉处。**Junction** 从上方看 300 米层的三岔口。两处都能用 WASD 和滚轮继续飞行。**Bend** 步行进入同一处弯道，**Flyover** 看两支轨道的上下跨越。
-- **100 m**、**200 m**、**300 m** 直接落在对应层的桥面。前两处向前约 390 米会经过上方的桥。最高层入口靠近公里牌，数字从本条弧的起点开始算。**Below** 从地面仰看 100 米层。**Walk here** 在样本区尝试落到眼睛正下方的实体表面，其他地方落到基础球面。
+- **100 m**、**200 m**、**300 m** 直接落在对应层的桥面。前两处向前约 390 米会经过上方的桥。最高层入口靠近公里牌，数字从本条弧的起点开始算。**Below** 从地面仰看 100 米层。**Walk here** 尝试落在下方的楼顶、平台、桥面或地表。
 - [BridgeAtlas](Assets/Finity/BridgeAtlas.cs) 直接复用三套球面 Voronoi 边的双精度端点。每条无向弧按不超过 288 米的跨度编号。[BridgeMesh](Assets/Finity/BridgeMesh.cs) 按弧长和横向距离在球面取点，100 米层保留原路面。300 米和 200 米层用 [RailAlignment](Assets/Finity/RailAlignment.cs) 分流，标称转弯半径 1800 和 1200 米，短边或锐角下缩小。两幅轨道绕开三岔中心，部分线路以 38 米高差跨越。[RailMesh](Assets/Finity/RailMesh.cs) 同时生成桥体与步行碰撞。远处保留原大圆弧概略轮廓。
 - [BridgeStream](Assets/Finity/BridgeStream.cs) 独立于地块流和相机朝向，按玩家位置加载约 2.6 公里内的桥跨和碰撞体，外加桥宽余量。近处用实体几何，水平距离超过 2250 米后保留解析路带。太阳沿局部切面投影到一张 2048² 的 RHalf 高度图，覆盖中心约 1.85 公里见方。远处不生成实体桥墩。
-
-### 走一遍双层平台
-
-点左上角 **Ramp walk** 进入固定测试地点。按 Esc 后点 **Restart ramp** 回到入口。退出步行会卸载测试设施，普通 **Walk here** 保留原先的球面预览。
-
-1. 从入口沿黄色箭头按 W 直上。坡道宽 5 米，水平距离 36 米，抬升 6 米。坡中两侧黄色短线标出第 1 层地块的分界，在这里看左上角的 `Root` 编号变化。
-2. 到达上层后向右走，脚下就是下层的白线通道。上层眼高约 7.87 米，外沿护栏可以拦住角色。
-3. 原路下坡，在黄色箭头处换到右边的白线通道，沿白线穿过上层平台下方。此处相对基础球面的眼高约 1.87 米。通道尽头的缓坡接回球面。
-
-[RampSite](Assets/Finity/RampSite.cs) 在根区共边中点建立局部坐标系。半径 45 米的圆盘覆盖设施，圆盘相交地块中只要有一块在近场，就保留整座设施。首块进入时创建，末块离开时释放。整座设施共用一个锚点，原点切换只更新位姿。平台、坡道和支撑使用 [同一套尺寸](Assets/Finity/WalkwayMesh.cs) 生成可见网格与碰撞网格，护栏碰撞简化为连续挡板。上下层选择由胶囊实际接触决定。
-
-[Walkway.shader](Assets/Finity/Walkway.shader) 用测试设施自身的几何计算日照。加载或太阳方向变化时，在设施坐标系生成一张 1024×2048 的单通道半精度高度图，约 4 MiB。阴影只覆盖设施本身，按预览太阳和本场地范围配置。
 
 ### 等高移动
 
@@ -75,7 +63,7 @@ Unity 6000.3.6f1，内置渲染管线，Shader Model 4.5，Windows 使用 D3D11�
 - 三个运输层各自生成独立的全球球面Voronoi站点、邻接与根查找纹理，分别为256、1024、4096个站点。它们彼此不共享父子划分，也不参与地面建筑细胞生成。
 - 地面分区用独立种子生成。前三层作为缓存前缀。CPU 按需细分至第 15 层，节点池有界，几何只依赖种子和父路径。地块不再自动产生灰色小路和蓝白方格。
 - GPU 查询保留根站点、邻接和子域查找，用于归属、细分与精度诊断。解析高架按实际交点远近合成。红色仅供 `_AuditTransport` 回归测试。
-- [WorldPlan](Assets/Finity/WorldPlan.cs) 使用地块种子在单位球上建全球规划。普通地块地址、工程身份、工程内的具体落脚面分别存储。查询与复查方法见 [ATLAS.md](ATLAS.md)。
+- [ResourceSurvey](Assets/Finity/ResourceSurvey.cs) 提供全球输入，[UrbanSurvey](Assets/Finity/UrbanSurvey.cs) 按统一规则查询用途与厚度。[WorldPlan](Assets/Finity/WorldPlan.cs) 只供演示工具使用。查询与复查方法见 [ATLAS.md](ATLAS.md)。
 
 ## 确定性地块查询
 
@@ -188,17 +176,17 @@ static void PlaceChunk(GameObject chunk)
 
 另跑 `.\Tools\ValidatePlayStartup.ps1 -Batch`，在有图形设备的编辑器中执行两轮 Play。每轮沿不同路线走出 1.6 公里再返回。每帧批量调用实际角色移动，检查每步接地、射线、步长、高差、跨区与切换原点，比较重建网格，最后禁用碰撞体验证角色下落。日志搜索 `[Walking]`。保留两次启动一致性及 GPU 资源释放检查。去掉 `-Batch` 可检查窗口模式。
 
-每轮还运行 [VerticalWalkCheck](Tools/AdaptiveCellValidation/VerticalWalkCheck.cs)。通过调整起始切面的原点，让角色在坡中触发真实的 512 米切换。分别以 1/20 秒、1/60 秒步长验证上下坡、站定、护栏、下穿、相同水平位置的两层高差，以及走远卸载后返回时两套网格能否逐项重建。首轮另用绿色标记物在上层板的上下方测试实际画面遮挡。日志搜索 `[Vertical]`，截图在该次隔离项目的 `VerticalReview/`。
-
 首轮另运行 [BridgeWalkCheck](Tools/AdaptiveCellValidation/BridgeWalkCheck.cs)。每层往返 3.2 公里，检查接地、原点切换和卸载重建。在 100 米层连续走约 22 公里，测量三次脚底位置确定的弓高，核对起点桥段是否已卸载。另检查桥下净高和 300 米层的三岔口通行。日志搜索 `[Bridge]`，截图在 `BridgeReview/`。
 
 [TransferWalkCheck](Tools/AdaptiveCellValidation/TransferWalkCheck.cs) 以角色移动输入完成两条相反方向的路线。第一条沿楼梯上行，每层走过连廊，在桥面上用射线核对脚下的原桥碰撞体，最终沿坡道下行。卸载再生成后比较碰撞网格顶点，第二条沿坡道上行、楼梯下行。日志搜索 `[Transfer]`，截图在 `BridgeReview/tower-*.png`。
 
 网格测试在远处对比同机位开关单层道路后的颜色差，再在近处检查已知弧段中点。局部精度测试直接使用真实分区的平分面诊断，测量边界位移。运行时仅保留根站点查找纹理和邻接搜索，穷举最近、次近站点的检查在验证项目中执行。
 
+[UrbanCheck](Tools/AdaptiveCellValidation/UrbanCheck.cs) 检查[全球功能与厚度场](FIELDS.md#10全球场初版)、地图读数、选点模型以及连续城区的共边生成、支撑、桥头、跨块引用和重建。运行 `.\Tools\ValidateFoundation.ps1 -Checks UrbanCheck`，图像在隔离副本的 `UrbanReview/`。Play 按 **C → High city → F** 飞入城区，操作见[现场手册](ATLAS.md)。
+
 [AdministrationCheck](Tools/AdaptiveCellValidation/AdministrationCheck.cs) 检查[全球行政区划](ADMINISTRATION.md)。运行 `.\Tools\ValidateFoundation.ps1 -Checks AdministrationCheck`。隔离副本的 `AdministrationReview/` 下有各层地图和同一位置合并前后的对照。Play 入口为 **M → Survey → Borders**。
 
-[GrowthCheck](Tools/AdaptiveCellValidation/GrowthCheck.cs) 验证[独立城市生长模块](GROWTH.md)。运行 `.\Tools\ValidateFoundation.ps1 -Checks GrowthCheck`，在相应隔离项目的 `GrowthReview/` 查看六组剖面、水平切片和每五米统计表。在 Play 中按 **M → Growth** 交互查看。
+[GrowthCheck](Tools/AdaptiveCellValidation/GrowthCheck.cs) 验证[独立城市生长模块](GROWTH.md)。运行 `.\Tools\ValidateFoundation.ps1 -Checks GrowthCheck`，在相应隔离项目的 `GrowthReview/` 查看六组剖面、水平切片和每五米统计表。在 Play 中按 **M → Demos & tests → Survey atlas → Growth** 交互查看。
 
 [AtlasCheck](Tools/AdaptiveCellValidation/AtlasCheck.cs) 在第一组测试里检查全球规划、轨道关联、地面与剖面、工程冲突和 GPU 点选。Play 另由 [DistrictWalkCheck](Tools/AdaptiveCellValidation/DistrictWalkCheck.cs) 验证 F04 环线、采坑往返及存档落脚面。两轮 Play 比较地图坐标和地块身份。
 
