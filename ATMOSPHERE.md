@@ -27,4 +27,12 @@ Play 默认落在日侧。太阳相对星球固定，可以从 City globe 转到
 
 ## 回归
 
-运行 `.\Tools\ValidatePlayStartup.ps1 -Batch`，查看新建隔离副本内的 `SkyReview` 和 `BridgeReview`。测试临时转动同一太阳，比较轨道蓝边、可见和被遮挡的太阳、同一城区的昼夜亮度以及三层远近桥面，结束时恢复光源。运行 `.\Tools\ValidateFoundation.ps1` 检查地块高度守恒、曲面接缝、点选和渲染诊断。
+运行 `.\Tools\ValidatePlayStartup.ps1 -Batch`，查看新建隔离副本内的 `PlayStartup.log`、`SkyReview` 和 `BridgeReview`。[AtmosphereCheck](Tools/AdaptiveCellValidation/AtmosphereCheck.cs) 临时转动同一太阳，结束时恢复光源。
+
+| 日志标记 | 复查内容 |
+| --- | --- |
+| `[Solar]` | 在 `sunrise.png` 中检查轨道日面近白，1200 × 720 画面中央一行灰度高于 0.92 的像素数应在 9–18 之间。这个宽度包含内圈光晕。用 `low-sun.png` 检查太阳贴近地平线时变暖。 |
+| `[Sky]` | 对照球缘蓝光、行星遮挡太阳前后和同一城区的昼夜亮度。三层桥面的远近对照另存于 `BridgeReview`。 |
+| `[Orbit]` | 在 3400 公里高空确认城区光路表已释放，并检查 `high-globe.png` 中央区域的蓝减红标准差小于 0.045，防止高度场配色再次渗入高轨画面。 |
+
+运行 `.\Tools\ValidateFoundation.ps1` 检查地块高度守恒、曲面接缝、点选和渲染诊断。
