@@ -111,6 +111,8 @@ namespace FinityDemo
         public int HorizonDecks => horizon?.Decks ?? 0;
         public int HorizonSpans => horizon?.Spans ?? 0;
 #if UNITY_EDITOR
+        public float RegionalRange=>horizon?.OuterRange ?? 0;
+        public int ReadRegionalBlocks()=>horizon?.ReadRegionalCount() ?? 0;
         public int HorizonUploaded=>horizon?.Uploaded ?? 0;
         public int HorizonRevision=>horizon?.Revision ?? 0;
         public bool HorizonShadowReady=>horizon?.ShadowReady ?? false;
@@ -697,7 +699,7 @@ namespace FinityDemo
         {
             var world=SphericalRoadNetwork.Instance;
             if(!Application.isPlaying || world==null || !world.Administration.IsCompletedSuccessfully ||
-                InTest || AltitudeMeters<0 || AltitudeMeters>HorizonPlan.RowRange ||
+                InTest || AltitudeMeters<0 || AltitudeMeters>RegionalPlan.Range ||
                 (Mapping ? !Atlas.InRelief : content is not PlayWorld))
             {
                 horizon?.Dispose();

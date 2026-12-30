@@ -16,6 +16,10 @@ Shader "Finity/CityHorizon"
             float3 local:TEXCOORD1;
             nointerpolation float4 tint:COLOR;
             nointerpolation float3 grid:TEXCOORD2;
+            #if defined(REGIONAL)
+                float3 transmission:TEXCOORD3;
+                float3 radiance:TEXCOORD4;
+            #endif
         };
         Output BoxVertex(float3 corner:POSITION,uint instance:SV_InstanceID)
         {
@@ -24,16 +28,26 @@ Shader "Finity/CityHorizon"
             float2 x=Pair(b.x),y=Pair(b.y),z=Pair(b.z);
             float3 lo=float3(x.x,z.x,y.x),hi=float3(x.y,z.y,y.y);
             float3 p=lerp(lo,hi,corner);
-            uint tier=(b.pattern>>16)&255u;
+            uint tier=(b.pattern>>16)&15u;
             // Use the same gnomonic setback as the individual buildings.
             if(tier!=2)
             {
                 if(p.y==0) p.y=-1;
+                if(tier==3) p.y-=dot(p.xz,p.xz)/12742000;
                 p.xz*=1+p.y/6371000;
             }
             Output o;
             o.world=Project(t,p);
             o.pos=UnityWorldToClipPos(o.world);
+            #if defined(REGIONAL)
+                // At this scale a box usually covers many more fragments
+                // than corners. Interpolate air paths across each planar face.
+                float3 ray=o.world-_WorldSpaceCameraPos;
+                float dist=max(1,length(ray));
+                AirPath path=ClearAir(ray/dist,dist*.001);
+                o.transmission=path.transmission;
+                o.radiance=path.radiance;
+            #endif
             o.local=corner;
             o.tint=float4((b.color>>uint4(0,8,16,24))&255u)/255;
             o.grid=float3(b.pattern&255u,(b.pattern>>8)&255u,tier);
@@ -44,6 +58,7 @@ Shader "Finity/CityHorizon"
         {
             HLSLPROGRAM
             #pragma target 4.5
+            #pragma multi_compile_local _ REGIONAL
             #pragma vertex BoxVertex
             #pragma fragment Facade
             float4 Facade(Output i):SV_Target
@@ -61,11 +76,36 @@ Shader "Finity/CityHorizon"
                 float2 groove=saturate((.045-seam)/fw+.5)*saturate(1-1.35*fw);
                 groove*=step(.5,q)*step(.5,i.grid.xy-q);
                 float3 albedo=i.tint.rgb*(1-.43*max(groove.x,groove.y));
-                float shadow=CitySun(i.world+n*3);
+                // When an entire row is only a few pixels wide the pixel
+                // contains both roof and wall. Average their projected light
+                // response before the atmospheric path, not two final images.
+                float3 radial=normalize(AirPoint(i.world));
+                float facing=saturate(dot(radial,-d/distanceM));
+                float metres=CityPixelSize(distanceM);
+                float filtered=smoothstep(28,152,metres/max(.48,facing));
+                float shadow=1;
+                if(i.grid.z==1 || i.grid.z==3)
+                {
+                    float fill=.36+.36*facing;
+                    float weight=.64*filtered;
+                    n=lerp(n,radial*fill,weight);
+                    albedo*=1-.09*filtered;
+                }
+                #if !defined(REGIONAL)
+                    shadow=CitySun(i.world+n*3);
+                #else
+                    // A merged pair of streets has less exposed roof than
+                    // the full area of its bounding box.
+                    albedo*=.96;
+                #endif
                 float3 rgb=albedo*Daylight(i.world,n,shadow);
                 if(_ShowUses>.5 && i.grid.z!=2)
                     rgb=BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow);
-                return float4(AerialPerspective(rgb,d),1);
+                #if defined(REGIONAL)
+                    return float4(AirDisplay(rgb*rgb*i.transmission+i.radiance),1);
+                #else
+                    return float4(AerialPerspective(rgb,d),1);
+                #endif
             }
             ENDHLSL
         }

@@ -92,12 +92,14 @@ internal static class AtmosphereCheck
                 camera.Render();
                 System.Threading.Thread.Sleep(8);
             }
-            while(view.HorizonRange<120000 && clock.Elapsed.TotalSeconds<40);
+            while((view.HorizonRange<120000 || view.RegionalRange<320000) && clock.Elapsed.TotalSeconds<40);
             Require(view.Flight==null && view.HorizonRange>=120000,"Horizon did not replace the detail disc");
             Require(view.HorizonGroups>0 && view.HorizonBuildings>view.HorizonGroups &&
                 view.HorizonRows>0 && view.HorizonDecks>0 && view.HorizonSpans>0,"Missing city hierarchy");
             Capture("ten-oblique",10000,-26,24,55);
             int oblique=view.ReadVisibleBlocks();
+            int distant=view.ReadRegionalBlocks();
+            Require(view.RegionalRange>=320000 && distant>0,"No merged districts behind the street cut");
             Capture("ten-nadir",10000,-90,24,55);
             int nadir=view.ReadVisibleBlocks();
             Require(oblique>nadir && nadir>0,"Frustum selection did not follow camera pitch");
@@ -140,19 +142,24 @@ internal static class AtmosphereCheck
             Capture("terraces",40000,-43,36,55);
             Require(view.ReadVisibleBlocks()>0,"Terrace-only cut is empty");
             Capture("high-orbit",100000,-45,45,55);
+            Require(view.ReadRegionalBlocks()>0,"No regional geometry in high orbit");
+            Capture("regional",180000,-67,40,55);
+            Require(view.ReadVisibleBlocks()==0 && view.ReadRegionalBlocks()>0,
+                "Regional geometry did not take over above 120 km");
+            Debug.Log($"[Region] range={view.RegionalRange} approach={distant} orbit={view.ReadRegionalBlocks()}");
             Capture("approach",3000,-12,35,80);
             Require(view.Flight!=null && view.ReadVisibleBlocks()>0,"No overlap of detailed and distant streets");
             Debug.Log($"[Horizon] groups={view.HorizonGroups} originals={view.HorizonBuildings} decks={view.HorizonDecks} rows={view.HorizonRows} beams={view.HorizonSpans} oblique={oblique} down={nadir}");
             view.SetAltitudeMeters(380000);
             camera.Render();
-            Require(view.ReadVisibleBlocks()==0 && Shader.GetGlobalFloat("_HorizonRange")==0,
+            Require(view.ReadVisibleBlocks()==0 && view.ReadRegionalBlocks()==0 && Shader.GetGlobalFloat("_HorizonRange")==0,
                 "Horizon leaked into orbit");
 
             // Enter from space with no warm cache. Only rows are visible here.
             view.SetAltitudeMeters(90000);
             camera.Render();
             clock.Restart();
-            while(view.HorizonRange<120000 && clock.Elapsed.TotalSeconds<20)
+            while((view.HorizonRange<120000 || view.RegionalRange<320000) && clock.Elapsed.TotalSeconds<20)
             {
                 camera.Render();
                 System.Threading.Thread.Sleep(8);
@@ -160,7 +167,8 @@ internal static class AtmosphereCheck
             // Aim the camera within the 120 km slant cut before asking
             // for a nonempty frustum. The previous approach was near level.
             Capture("orbit-rows",90000,-65,40,55);
-            Require(view.HorizonRange>=120000 && view.HorizonRows>0 && view.HorizonGroups==0 &&
+            Require(view.RegionalRange>=320000 && view.ReadRegionalBlocks()>0 &&
+                view.HorizonRange>=120000 && view.HorizonRows>0 && view.HorizonGroups==0 &&
                 view.ReadVisibleBlocks()>0,"Missing high-altitude street cut");
             Capture("rapid-descent",10000,-26,40,55);
             Require(view.ReadVisibleBlocks()>0,"Lost street coverage on descent");

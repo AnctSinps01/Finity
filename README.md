@@ -27,9 +27,10 @@ Unity 6000.3.6f1，内置渲染管线，Shader Model 4.5，Windows 使用 D3D11�
 | 约 6 公里内 | 单栋楼、平台、连桥和可进入的井口，步行碰撞只在附近生成。 |
 | 约 6–35 公里 | 同高的小楼按批次合并，保留高低不同的楼、大楼、平台、连桥和三层高架的立体轮廓。 |
 | 约 35–120 公里 | 沿同一街网裁边，按街排生成平顶台地和突出体量，保留道路走廊。 |
+| 约 101–320 公里 | 从 101 到 120 公里逐街区换成低模，每两排合为一个平顶体块。最远端随观察高度逐渐过渡到球面。 |
 | 更远 | 建设高度场提供连续球面轮廓，和空气透视一起收进地平线。 |
 
-在 10 公里高度，正下方已是组团层。斜看时可见垂直立面和街区投影。**U** 同步切换近处和中远景用途着色。生成和绘制细节见 [HorizonPlan](Assets/Finity/HorizonPlan.cs) 与 [CityHorizon](Assets/Finity/CityHorizon.cs)。
+在 10 公里高度，正下方已是组团层。斜看时可见垂直立面和街区投影。**U** 同步切换近处和中远景用途着色。生成和绘制细节见 [HorizonPlan](Assets/Finity/HorizonPlan.cs)、[RegionalPlan](Assets/Finity/RegionalPlan.cs) 与 [CityHorizon](Assets/Finity/CityHorizon.cs)。
 
 ## 相机模式
 

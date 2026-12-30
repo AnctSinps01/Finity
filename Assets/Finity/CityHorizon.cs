@@ -13,6 +13,9 @@ namespace FinityDemo
     {
         readonly Camera camera;
         readonly HorizonPlan planner;
+        readonly RegionalPlan regional;
+        readonly CityHorizon outer;
+        public float OuterRange=>outer?.Range ?? 0;
         readonly ComputeShader select;
         readonly Material material;
         readonly BuildingUseView uses;
@@ -56,6 +59,7 @@ namespace FinityDemo
         public int Uploaded { get; private set; }
         public int Revision=>revision;
         public bool ShadowReady=>!shadowDirty && cursor==0 && sunlight.IsCreated();
+        public int ReadRegionalCount()=>outer?.ReadVisibleCount() ?? 0;
         public int ReadVisibleCount()
         {
             if(!attached) return 0;
@@ -65,12 +69,23 @@ namespace FinityDemo
         }
 #endif
 
-        public CityHorizon(Camera camera,SphericalRoadNetwork world)
+        public CityHorizon(Camera camera,SphericalRoadNetwork world,bool distant=false)
         {
             this.camera=camera;
-            planner=new HorizonPlan(world.Cells,world.Administration.Result.Cities,world.Bridges.Arcs);
+            var cities=world.Administration.Result.Cities;
+            if(distant)
+            {
+                regional=new RegionalPlan(world.Cells,cities);
+                draw.name="Finity / regional blocks";
+            }
+            else
+            {
+                planner=new HorizonPlan(world.Cells,cities,world.Bridges.Arcs);
+                outer=new CityHorizon(camera,world,true);
+            }
             select=UnityEngine.Object.Instantiate(Resources.Load<ComputeShader>("CityCull"));
             material=new Material(Shader.Find("Finity/CityHorizon")) {enableInstancing=true};
+            if(distant) material.EnableKeyword("REGIONAL");
             uses=new BuildingUseView(material);
             cube=new Mesh {name="Horizon unit box"};
             var corners=new Vector3[8];
@@ -83,9 +98,10 @@ namespace FinityDemo
                 4,5,7,4,7,6,  1,3,7,1,7,5,  2,6,7,2,7,3
             };
             visibleArgs=Args(36);
+            repackKernel=select.FindKernel("Repack");
+            if(distant) return;
             shadowArgs=Args(18);
             casterKernel=select.FindKernel("SelectCasters");
-            repackKernel=select.FindKernel("Repack");
             sunlight=Atlas();
             working=Atlas();
         }
@@ -158,22 +174,11 @@ namespace FinityDemo
                 visible?.Release();
                 visible=new ComputeBuffer(Mathf.NextPowerOfTwo(Count),4,ComputeBufferType.Append);
             }
-            // Above the highest possible group split only streets cast.
-            // One draw can finish those even during a fast orbital pan.
-            int capacity=Math.Max(Slice,Rows+Spans);
-            if(casters==null || casters.count<capacity)
-            {
-                casters?.Release();
-                casters=new ComputeBuffer(Mathf.NextPowerOfTwo(capacity),4,ComputeBufferType.Append);
-            }
             axes.SetData(data.Frames);
             UploadBlocks(data);
             select.SetBuffer(0,"_Axes",axes);
             select.SetBuffer(0,"_Blocks",blocks);
             select.SetBuffer(0,"_View",visible);
-            select.SetBuffer(casterKernel,"_Blocks",blocks);
-            select.SetBuffer(casterKernel,"_Axes",axes);
-            select.SetBuffer(casterKernel,"_Casters",casters);
             select.SetInt("_Count",Count);
             material.SetBuffer("_Axes",axes);
             material.SetBuffer("_Blocks",blocks);
@@ -181,6 +186,17 @@ namespace FinityDemo
             props.SetBuffer("_Selected",visible);
             draw.Clear();
             draw.DrawMeshInstancedIndirect(cube,0,material,0,visibleArgs,0,props);
+            if(regional!=null) return;
+            // Above the group split only streets cast.
+            int capacity=Math.Max(Slice,Rows+Spans);
+            if(casters==null || casters.count<capacity)
+            {
+                casters?.Release();
+                casters=new ComputeBuffer(Mathf.NextPowerOfTwo(capacity),4,ComputeBufferType.Append);
+            }
+            select.SetBuffer(casterKernel,"_Blocks",blocks);
+            select.SetBuffer(casterKernel,"_Axes",axes);
+            select.SetBuffer(casterKernel,"_Casters",casters);
             castProps.SetBuffer("_Selected",casters);
         }
 
@@ -216,9 +232,20 @@ namespace FinityDemo
                 }
             }
             double drift=(basis.Origin-current.Origin).Length;
+            bool cold=radius==0 || drift>radius-1200;
+            if(regional!=null)
+            {
+                if(radius!=0 && drift<RegionalPlan.Margin*.45) return;
+                loading=current;
+                loadingRadius=RegionalPlan.Range+RegionalPlan.Margin;
+                cancellation=new CancellationTokenSource();
+                var stop=cancellation.Token;
+                int previous=cold ? 0 : revision;
+                pending=Task.Run(()=>regional.Build(current,previous,stop),stop);
+                return;
+            }
             // High-altitude entry skips two invisible startup cuts. Start
             // rebuilding groups above their first visible altitude on descent.
-            bool cold=radius==0 || drift>radius-1200;
             bool streetsOnly=altitude>(rowsOnly ? 42000 : 46000);
             const int full=HorizonPlan.RowRange+HorizonPlan.Margin;
             if(radius==full && drift<3000+extra*.35f && (!rowsOnly || streetsOnly)) return;
@@ -234,17 +261,35 @@ namespace FinityDemo
         public void Prepare(PlanetFrame frame,bool individual,bool tinted,float residentDeck)
         {
             float altitude=camera.transform.position.y;
-            Stream(frame,altitude,ExtraDrift(altitude));
+            if(altitude<=HorizonPlan.RowRange) Stream(frame,altitude,ExtraDrift(altitude));
             float drift=(float)(basis.Origin-frame.Origin).Length;
-            float clearance=Mathf.Max(0,altitude-23000);
-            // While a new cut is being prepared, retain the covered part of
-            // the old one. The analytical beams take over beyond their cache.
-            float available=radius-drift-600;
-            Range=Count==0 || available<=0 ? 0 : Mathf.Min(HorizonPlan.RowRange,
-                Mathf.Sqrt(available*available+clearance*clearance));
+            Range=altitude<=HorizonPlan.RowRange ? Covered(altitude,drift,HorizonPlan.RowRange) : 0;
+            outer.Stream(frame,altitude,0);
+            outer.Range=outer.Covered(altitude,(float)(outer.basis.Origin-frame.Origin).Length,RegionalPlan.Range);
+            float combined=Mathf.Max(Range,outer.Range);
+            // Both cuts select the same whole street tile through a staggered
+            // band. If either cache is still cold the other can stand alone.
+            float cut=outer.Range>Range ? Range : -1;
             float beams=rowsOnly ? 0 : Mathf.Clamp(HorizonPlan.GroupRange+HorizonPlan.Margin-drift,0,
                 Mathf.Min(Range,HorizonPlan.GroupRange));
-            if(Range<=0) { Hide(); return; }
+            DrawCut(frame,individual,tinted,residentDeck,cut);
+            outer.DrawCut(frame,individual,tinted,residentDeck,cut);
+            Shader.SetGlobalFloat("_HorizonRange",combined);
+            Shader.SetGlobalFloat("_HorizonDeck",beams);
+            if(Range<=0) Shader.SetGlobalVector("_DistrictSun",Vector3.zero);
+        }
+
+        float Covered(float altitude,float drift,float range)
+        {
+            float clearance=Mathf.Max(0,altitude-23000);
+            float available=radius-drift-600;
+            return Count==0 || available<=0 ? 0 : Mathf.Min(range,
+                Mathf.Sqrt(available*available+clearance*clearance));
+        }
+
+        void DrawCut(PlanetFrame frame,bool individual,bool tinted,float residentDeck,float cut)
+        {
+            if(Range<=0 || (regional!=null && cut<0)) { Hide(); return; }
             if(!attached)
             {
                 camera.AddCommandBuffer(CameraEvent.BeforeForwardOpaque,draw);
@@ -264,13 +309,12 @@ namespace FinityDemo
             select.SetVector("_Eye",camera.transform.position);
             select.SetVector("_Ranges",new Vector4(individual ? (float)CityStream.DetailDistance : 0,
                 HorizonPlan.GroupRange,Range,rowsOnly ? 0 : HorizonPlan.GroupReach));
+            select.SetFloat("_StreetCut",cut);
             select.SetFloat("_ResidentDeck",residentDeck);
             visible.SetCounterValue(0);
             DispatchBlocks(0,Count);
             ComputeBuffer.CopyCount(visible,visibleArgs,4);
-            Shader.SetGlobalFloat("_HorizonRange",Range);
-            Shader.SetGlobalFloat("_HorizonDeck",beams);
-            UpdateShadows(frame,transform);
+            if(regional==null) UpdateShadows(frame,transform);
         }
 
         void DispatchBlocks(int kernel,int count)
@@ -355,14 +399,15 @@ namespace FinityDemo
         {
             if(attached) camera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque,draw);
             attached=false;
-            Shader.SetGlobalFloat("_HorizonRange",0);
-            Shader.SetGlobalFloat("_HorizonDeck",0);
-            Shader.SetGlobalTexture("_DistrictHeights",null);
         }
 
         public void Dispose()
         {
             Hide();
+            outer?.Dispose();
+            Shader.SetGlobalFloat("_HorizonRange",0);
+            Shader.SetGlobalFloat("_HorizonDeck",0);
+            Shader.SetGlobalTexture("_DistrictHeights",null);
             cancellation?.Cancel();
             cancellation?.Dispose();
             draw.Release();
@@ -375,11 +420,9 @@ namespace FinityDemo
             visible?.Release();
             casters?.Release();
             visibleArgs.Release();
-            shadowArgs.Release();
-            working.Release();
-            GroundSurface.Release(working);
-            sunlight.Release();
-            GroundSurface.Release(sunlight);
+            shadowArgs?.Release();
+            if(working!=null) { working.Release(); GroundSurface.Release(working); }
+            if(sunlight!=null) { sunlight.Release(); GroundSurface.Release(sunlight); }
             GroundSurface.Release(select);
             GroundSurface.Release(material);
             GroundSurface.Release(cube);

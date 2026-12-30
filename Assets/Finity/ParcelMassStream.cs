@@ -87,6 +87,10 @@ namespace FinityDemo
             material.SetFloat("_ShowUses", 0f);
             regionalHeight = RegionalHeight(cities.Fields);
             material.SetTexture("_RegionalHeight", regionalHeight);
+            roofs=RoofSample(world.Cells.Seed);
+            material.SetTexture("_RoofSample",roofs);
+            material.SetVector("_RoofScale",new Vector4(1f/(SampleTiles*CityGrid.Width),
+                1f/(SampleTiles*CityGrid.Length),0,0));
 
             rootObject = new GameObject("Parcel Massing") { hideFlags = HideFlags.DontSave };
             anchor = rootObject.AddComponent<PlanetAnchor>();
@@ -408,11 +412,15 @@ namespace FinityDemo
             var chart=entry.Id.Level>=CityGrid.Level
                 ? CityGrid.TownFrame(world.Cells,cities,entry.Id.Ancestor(CityGrid.Level))
                 : new PlanetFrame(center,new PlanetVector(0,1,0));
+            // Shift by whole street tiles, stable across all children of a chart.
+            var district=entry.Id.Level>=CityGrid.Level ? entry.Id.Ancestor(CityGrid.Level) : entry.Id;
+            uint phase=unchecked((uint)district.Path*2654435761u);
+            var offset=new Vector2((phase>>28)*CityGrid.Width,((phase>>20)&15)*CityGrid.Length);
             for(int i=0;i<created.Streets.Length;i++)
             {
                 var dir=i==count ? center : corners[i];
                 double k=R/dir.Dot(chart.Up);
-                created.Streets[i]=new Vector2((float)(dir.Dot(chart.Right)*k),(float)(dir.Dot(chart.Forward)*k));
+                created.Streets[i]=offset+new Vector2((float)(dir.Dot(chart.Right)*k),(float)(dir.Dot(chart.Forward)*k));
             }
             if (templates.Count >= MaxCachedTemplates) templates.Remove(templateOrder.Dequeue());
             templateOrder.Enqueue(entry.Id);
@@ -474,6 +482,7 @@ namespace FinityDemo
             if (anchor != null) anchor.Unbind();
             if (rootObject != null) rootObject.SetActive(false);
             batch?.Dispose();
+            GroundSurface.Release(roofs);
             GroundSurface.Release(regionalHeight);
             GroundSurface.Release(material);
             GroundSurface.Release(rootObject);

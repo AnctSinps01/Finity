@@ -8,6 +8,7 @@ float4 _Planes[6];
 float3 _Eye;
 float4 _Ranges;
 float _ResidentDeck;
+float _StreetCut;
 int _Count;
 int _SliceStart;
 float3 _ShadowEye;
@@ -21,13 +22,27 @@ void SelectBlocks(uint3 id:SV_DispatchThreadID)
     Axes t=_Axes[b.tile];
     float3 origin=Project(t,0);
     float dist=distance(_Eye,origin);
-    uint tier=(b.pattern>>16)&255u;
-    if(tier==2)
+    uint tier=(b.pattern>>16)&15u;
+    float2 x=Pair(b.x),y=Pair(b.y),z=Pair(b.z);
+    float2 middle=float2(x.x+x.y,y.x+y.y)*.5;
+    // Both plans hash the same chart/column/band. The far cut stores
+    // metre coordinates in the district, the inner cut in the tile.
+    float boundary=_StreetCut*(.84+.16*((b.pattern>>20)&15u)/15.0);
+    if(tier==3)
+    {
+        float2 size=float2(1600,1024);
+        float2 centre=(floor(middle/size)+.5)*size;
+        float3 base=Project(t,float3(centre.x,-dot(centre,centre)/12742000,centre.y));
+        dist=distance(_Eye,base);
+        if(dist<boundary-2 || dist>_Ranges.z+1200) return;
+    }
+    else if(tier==2)
     {
         if(dist>_Ranges.y+500 || length(origin.xz-_Eye.xz)<_ResidentDeck-100) return;
     }
     else
     {
+        if(_StreetCut>=0 && dist>boundary) return;
         // Whole streets change owner together, including decks and bridges.
         // Tile salt comes from its stable address, not its upload slot.
         float split=_Ranges.y-3000+6000*((b.pattern>>24)/255.0);
@@ -36,7 +51,6 @@ void SelectBlocks(uint3 id:SV_DispatchThreadID)
         bool grouped=_Ranges.w>0 && dist<split && dot(t.origin,t.origin)<=_Ranges.w*_Ranges.w;
         if(dist>_Ranges.z+1200 || (grouped ? tier!=0 : tier!=1)) return;
     }
-    float2 x=Pair(b.x),y=Pair(b.y),z=Pair(b.z);
     float3 lo=float3(x.x,z.x,y.x), hi=float3(x.y,z.y,y.y);
     float3 c=Project(t,(lo+hi)*.5);
     float radius=length(hi-lo)*.5;
@@ -56,7 +70,7 @@ void SelectCasters(uint3 id:SV_DispatchThreadID)
     Block b=_Blocks[index];
     float3 p=_Axes[b.tile].origin;
     if(max(abs(p.x),abs(p.z))>=44000) return;
-    uint tier=(b.pattern>>16)&255u;
+    uint tier=(b.pattern>>16)&15u;
     float dist=distance(_ShadowEye,p);
     float split=_Ranges.y-3000+6000*((b.pattern>>24)/255.0);
     bool grouped=_Ranges.w>0 && dist<split && dot(p,p)<=_Ranges.w*_Ranges.w;

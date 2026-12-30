@@ -118,7 +118,13 @@ namespace FinityDemo
             public readonly List<Block> Output=new();
         }
 
-        static uint Tint(int value,int use)
+        internal static uint TileHash(CellId land,int column,int band)
+        {
+            uint h=unchecked((uint)land.Path*16777619u ^ (uint)column*73856093u ^ (uint)band*19349663u);
+            return unchecked((h^(h>>16))*2654435761u);
+        }
+
+        internal static uint Tint(int value,int use)
         {
             return unchecked((uint)((134+value*80/255) | (151+value*54/255)<<8 |
                 (158+value*24/255)<<16 | use<<24));
@@ -269,6 +275,7 @@ namespace FinityDemo
                     Terraces(plan,output);
                     tile.Rows=output.Count-tile.Offset-tile.Batches;
                     uint salt=unchecked((uint)plan.Profile.Seed*2654435761u)&0xff000000u;
+                    salt|=TileHash(tile.Grid.Land,tile.Column,tile.Band)&0x00f00000;
                     for(int j=tile.Offset;j<output.Count;j++)
                     {
                         var block=output[j];
