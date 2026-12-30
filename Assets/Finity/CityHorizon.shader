@@ -78,16 +78,22 @@ Shader "Finity/CityHorizon"
             #pragma target 4.5
             #pragma vertex Cast
             #pragma fragment Height
+            float3 _CastSun;
             struct Shadow { float4 clip:SV_POSITION; float h:TEXCOORD0; };
             Shadow Cast(float3 corner:POSITION,uint instance:SV_InstanceID)
             {
                 Block b=_Blocks[_Selected[instance]];
                 Axes t=_Axes[b.tile];
                 float2 x=Pair(b.x),y=Pair(b.y),z=Pair(b.z);
+                // Each ray through a convex box reaches its greatest
+                // height on a light-facing face. Match the UV slope clamp.
+                float3 light=float3(_CastSun.x,max(.05,_CastSun.y),_CastSun.z);
+                float3 side=float3(dot(light,t.right),dot(light,t.up),dot(light,t.forward));
+                corner=abs(corner-step(0,side));
                 float3 local=lerp(float3(x.x,z.x,y.x),float3(x.y,z.y,y.y),corner);
                 float3 p=t.origin+t.right*local.x+t.up*local.y+t.forward*local.z;
                 Shadow o;
-                o.clip=float4(DistrictSunUV(p)*2-1,.5,1);
+                o.clip=float4(DistrictSunUV(p,_CastSun)*2-1,.5,1);
                 #if UNITY_UV_STARTS_AT_TOP
                     o.clip.y=-o.clip.y;
                 #endif

@@ -111,6 +111,9 @@ namespace FinityDemo
         public int HorizonDecks => horizon?.Decks ?? 0;
         public int HorizonSpans => horizon?.Spans ?? 0;
 #if UNITY_EDITOR
+        public int HorizonUploaded=>horizon?.Uploaded ?? 0;
+        public int HorizonRevision=>horizon?.Revision ?? 0;
+        public bool HorizonShadowReady=>horizon?.ShadowReady ?? false;
         public int ReadVisibleBlocks() => horizon?.ReadVisibleCount() ?? 0;
 #endif
         PlanetVector lightFrameOrigin;

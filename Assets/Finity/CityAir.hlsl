@@ -18,9 +18,9 @@ float2 CitySunUV(float3 p)
     return (p.xz-p.y*_AirSun.xz/max(.05,_AirSun.y))/13600+.5;
 }
 
-float2 DistrictSunUV(float3 p)
+float2 DistrictSunUV(float3 p,float3 sun)
 {
-    return (p.xz-p.y*_DistrictSun.xz/max(.05,_DistrictSun.y))/86000+.5;
+    return (p.xz-p.y*sun.xz/max(.05,sun.y))/86000+.5;
 }
 
 float CitySun(float3 p)
@@ -32,7 +32,7 @@ float CitySun(float3 p)
     if(_HorizonRange>0 && _DistrictSun.y>0)
     {
         float3 local=mul(_DistrictFrame,float4(p,1)).xyz;
-        float2 wide=DistrictSunUV(local);
+        float2 wide=DistrictSunUV(local,_DistrictSun);
         float caster=tex2Dlod(_DistrictHeights,float4(wide,0,0)).r-512;
         float bias=12+14*_DistrictSun.y/max(.25,length(_DistrictSun.xz));
         farLight=lerp(smoothstep(caster-bias, caster, local.y+bias),1,

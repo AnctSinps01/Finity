@@ -1,4 +1,6 @@
 #pragma kernel SelectBlocks
+#pragma kernel SelectCasters
+#pragma kernel Repack
 #include "../HorizonData.hlsl"
 AppendStructuredBuffer<uint> _View;
 AppendStructuredBuffer<uint> _Casters;
@@ -7,11 +9,13 @@ float3 _Eye;
 float4 _Ranges;
 float _ResidentDeck;
 int _Count;
-int _Cast;
+int _SliceStart;
+float3 _ShadowEye;
 
 [numthreads(64,1,1)]
 void SelectBlocks(uint3 id:SV_DispatchThreadID)
 {
+    id.x+=id.y*(32768u*64u);
     if(id.x>=(uint)_Count) return;
     Block b=_Blocks[id.x];
     Axes t=_Axes[b.tile];
@@ -27,15 +31,61 @@ void SelectBlocks(uint3 id:SV_DispatchThreadID)
         // Whole streets change owner together, including decks and bridges.
         // Tile salt comes from its stable address, not its upload slot.
         float split=_Ranges.y-3000+6000*((b.pattern>>24)/255.0);
-        if(dist>_Ranges.z+1200 || (dist<split ? tier!=0 : tier!=1)) return;
+        // A rapid descent may temporarily outrun the group cache. Keep
+        // the resident rows until a new neighbourhood fills the fringe.
+        bool grouped=_Ranges.w>0 && dist<split && dot(t.origin,t.origin)<=_Ranges.w*_Ranges.w;
+        if(dist>_Ranges.z+1200 || (grouped ? tier!=0 : tier!=1)) return;
     }
     float2 x=Pair(b.x),y=Pair(b.y),z=Pair(b.z);
     float3 lo=float3(x.x,z.x,y.x), hi=float3(x.y,z.y,y.y);
     float3 c=Project(t,(lo+hi)*.5);
     float radius=length(hi-lo)*.5;
-    if(_Cast!=0 && max(abs(t.origin.x),abs(t.origin.z))<44000) _Casters.Append(id.x);
     if(tier!=2 && dist<_Ranges.x) return;
     [unroll] for(int k=0;k<6;k++)
         if(dot(_Planes[k],float4(c,1)) < -radius) return;
     _View.Append(id.x);
+}
+
+// Freeze tier selection in the atlas frame while the camera keeps moving.
+// Frustum rejection would lose off-camera casters.
+[numthreads(64,1,1)]
+void SelectCasters(uint3 id:SV_DispatchThreadID)
+{
+    uint index=id.x+id.y*(32768u*64u)+_SliceStart;
+    if(index>=(uint)_Count) return;
+    Block b=_Blocks[index];
+    float3 p=_Axes[b.tile].origin;
+    if(max(abs(p.x),abs(p.z))>=44000) return;
+    uint tier=(b.pattern>>16)&255u;
+    float dist=distance(_ShadowEye,p);
+    float split=_Ranges.y-3000+6000*((b.pattern>>24)/255.0);
+    bool grouped=_Ranges.w>0 && dist<split && dot(p,p)<=_Ranges.w*_Ranges.w;
+    if(tier==2 ? dist<=_Ranges.y+500 : (grouped ? tier==0 : tier==1))
+        _Casters.Append(index);
+}
+
+// Keep near-to-far order for early depth rejection without uploading the
+// neighbourhood again. One group copies a street or the fresh rail spans.
+StructuredBuffer<int4> _Runs;
+StructuredBuffer<Block> _Incoming;
+RWStructuredBuffer<Block> _Next;
+int _RunCount;
+[numthreads(64,1,1)]
+void Repack(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint i=group.x+group.y*256;
+    if(i>=(uint)_RunCount) return;
+    int4 run=_Runs[i];
+    for(uint j=lane;j<(uint)run.z;j+=64)
+    {
+        Block b;
+        if(run.x<0)
+            b=_Incoming[(~run.x)+j];
+        else
+        {
+            b=_Blocks[run.x+j];
+            b.tile=run.w;
+        }
+        _Next[run.y+j]=b;
+    }
 }

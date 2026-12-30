@@ -41,6 +41,12 @@ internal static class AtmosphereCheck
                 sun.localRotation=Quaternion.LookRotation(-direction,up);
                 view.SetAltitudeMeters(height);
                 for(int i=0;i<3;i++) camera.Render();
+                if(name=="ten-oblique")
+                {
+                    for(int i=0;i<150 && !view.HorizonShadowReady;i++) camera.Render();
+                    Require(view.HorizonShadowReady && Shader.GetGlobalVector("_DistrictSun").y>0,
+                        "District atlas did not finish");
+                }
                 RenderTexture.active=target;
                 frame.ReadPixels(new Rect(0,0,W,H),0,0);
                 frame.Apply();
@@ -95,6 +101,42 @@ internal static class AtmosphereCheck
             Capture("ten-nadir",10000,-90,24,55);
             int nadir=view.ReadVisibleBlocks();
             Require(oblique>nadir && nadir>0,"Frustum selection did not follow camera pitch");
+            // Exercise a rolling replacement, including several local origin
+            // changes. A partial shadow atlas must never replace the old one.
+            Capture("before-crossing",10000,-26,24,55);
+            int revision=view.HorizonRevision;
+            var previousAtlas=Shader.GetGlobalTexture("_DistrictHeights");
+            int swaps=0;
+            var frames=new double[200];
+            var step=System.Diagnostics.Stopwatch.StartNew();
+            for(int i=0;i<frames.Length;i++)
+            {
+                step.Restart();
+                view.MoveOnSurface(Vector2.up,.08);
+                view.SetAltitudeMeters(10000);
+                camera.Render();
+                Require(view.HorizonRange>=120000 && view.ReadVisibleBlocks()>0,"Hole during district crossing");
+                frames[i]=step.Elapsed.TotalMilliseconds;
+                var atlas=Shader.GetGlobalTexture("_DistrictHeights");
+                if(atlas==previousAtlas) continue;
+                Require(view.HorizonShadowReady,"Published a partial district shadow");
+                previousAtlas=atlas;
+                swaps++;
+            }
+            clock.Restart();
+            while((view.HorizonRevision==revision || !view.HorizonShadowReady) && clock.Elapsed.TotalSeconds<12)
+            {
+                camera.Render();
+                System.Threading.Thread.Sleep(5);
+            }
+            int total=view.HorizonGroups+view.HorizonRows+view.HorizonSpans;
+            Require(view.HorizonRevision>revision && view.HorizonUploaded>0 && view.HorizonUploaded<total/2,
+                "Did not reuse resident geometry");
+            Require(view.HorizonShadowReady && (swaps>0 || Shader.GetGlobalTexture("_DistrictHeights")!=previousAtlas),
+                "Did not swap the completed atlas");
+            Array.Sort(frames);
+            Debug.Log($"[Horizon] uploaded={view.HorizonUploaded}/{total}, 200 synchronized frames " +
+                $"ms50={frames[100]:F2} ms95={frames[190]:F2} ms99={frames[198]:F2} max={frames[199]:F2}");
             Capture("terraces",40000,-43,36,55);
             Require(view.ReadVisibleBlocks()>0,"Terrace-only cut is empty");
             Capture("high-orbit",100000,-45,45,55);
@@ -105,6 +147,30 @@ internal static class AtmosphereCheck
             camera.Render();
             Require(view.ReadVisibleBlocks()==0 && Shader.GetGlobalFloat("_HorizonRange")==0,
                 "Horizon leaked into orbit");
+
+            // Enter from space with no warm cache. Only rows are visible here.
+            view.SetAltitudeMeters(90000);
+            camera.Render();
+            clock.Restart();
+            while(view.HorizonRange<120000 && clock.Elapsed.TotalSeconds<20)
+            {
+                camera.Render();
+                System.Threading.Thread.Sleep(8);
+            }
+            // Aim the camera within the 120 km slant cut before asking
+            // for a nonempty frustum. The previous approach was near level.
+            Capture("orbit-rows",90000,-65,40,55);
+            Require(view.HorizonRange>=120000 && view.HorizonRows>0 && view.HorizonGroups==0 &&
+                view.ReadVisibleBlocks()>0,"Missing high-altitude street cut");
+            Capture("rapid-descent",10000,-26,40,55);
+            Require(view.ReadVisibleBlocks()>0,"Lost street coverage on descent");
+            clock.Restart();
+            while(view.HorizonGroups==0 && clock.Elapsed.TotalSeconds<20)
+            {
+                camera.Render();
+                System.Threading.Thread.Sleep(8);
+            }
+            Require(view.HorizonGroups>0 && view.ReadVisibleBlocks()>0,"Groups did not resume after descent");
         }
         finally
         {

@@ -59,6 +59,32 @@ public static class GrowthCheck
         }
     }
 
+    static void SurfaceParity()
+    {
+        var streets=new (int,int,int,bool)[]{
+            (-800,800,-512,false),(-705,-160,-256,false),(-160,75,-256,true),
+            (75,800,-256,false),(-800,800,0,false),(-633,310,256,false)
+        };
+        var compact=new List<GrowthPlanner.SurfacePart>();
+        for(int seed=0;seed<64;seed++)
+        {
+            var weights=new double[8];
+            weights[seed%8]=1;
+            var profile=new GrowthProfile((seed*97)%2200,seed%3==0 ? 0 : 1100,seed,weights,seed%2==0);
+            var parts=GrowthPlanner.BuildSurface(profile,256,streets,out _);
+            GrowthPlanner.WriteSurface(profile,256,streets,compact);
+            Require(parts.Count==compact.Count,"Surface outline length "+seed);
+            for(int i=0;i<parts.Count;i++)
+            {
+                var v=parts[i];
+                var b=compact[i];
+                Require(v.Id==i && v.Kind==b.Kind && v.Bounds.Equals(b.Bounds) && v.Group==b.Group &&
+                    v.BatchSize==b.BatchSize && (v.Kind!=Part.Building || v.PrimaryUse==b.Use),
+                    $"Surface outline mismatch at {seed}/{i}");
+            }
+        }
+    }
+
     static void Audit(CityPlan city)
     {
         var list=city.Volumes;
@@ -140,6 +166,7 @@ public static class GrowthCheck
         try
         {
             Curves();
+            SurfaceParity();
             Directory.CreateDirectory("GrowthReview");
             var table=new StringBuilder("case\tz_m\tfree_m2\ttarget\tbuilt\txs_m2\ts_m2\tm_m2\tl_m2\tstreets_m2\tworks_m2\texcavated_m2\tmissing_m2\n");
             for(int i=0;i<GrowthSamples.Count;i++)

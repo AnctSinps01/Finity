@@ -17,22 +17,34 @@ namespace FinityDemo
         readonly Material material;
         readonly BuildingUseView uses;
         readonly Mesh cube;
-        readonly RenderTexture sunlight;
+        // Each slice is a multiple of the compute group size. The two
+        // half-float atlases together cost as much as one RFloat atlas.
+        const int Slice=65536;
+        readonly int casterKernel,repackKernel;
+        readonly MaterialPropertyBlock castProps=new();
+        RenderTexture sunlight,working;
+        PlanetFrame shadowFrame;
+        Vector3 castingSun;
+        float castingAltitude;
+        int cursor,sliceSize;
         readonly CommandBuffer draw=new CommandBuffer {name="Finity / city horizon"};
         readonly CommandBuffer cast=new CommandBuffer {name="Finity / district shadows"};
         readonly ComputeBuffer visibleArgs,shadowArgs;
         ComputeBuffer blocks,axes,visible,casters;
+        ComputeBuffer spare,incoming,runs;
+        int revision;
         readonly Plane[] planes=new Plane[6];
         readonly Vector4[] equations=new Vector4[6];
         CancellationTokenSource cancellation;
         Task<HorizonPlan.Snapshot> pending;
         PlanetFrame loading;
+        int loadingRadius;
         PlanetFrame basis;
         Vector3 previousSun;
         bool shadowDirty;
         float shadowAltitude;
         int radius;
-        bool attached;
+        bool attached,rowsOnly;
         public int Count { get; private set; }
         public int Groups { get; private set; }
         public int Rows { get; private set; }
@@ -41,6 +53,9 @@ namespace FinityDemo
         public int Spans { get; private set; }
         public float Range { get; private set; }
 #if UNITY_EDITOR
+        public int Uploaded { get; private set; }
+        public int Revision=>revision;
+        public bool ShadowReady=>!shadowDirty && cursor==0 && sunlight.IsCreated();
         public int ReadVisibleCount()
         {
             if(!attached) return 0;
@@ -61,55 +76,104 @@ namespace FinityDemo
             var corners=new Vector3[8];
             for(int i=0;i<8;i++) corners[i]=new Vector3(i&1,(i>>1)&1,(i>>2)&1);
             cube.vertices=corners;
-            cube.triangles=MassingPreview.Faces;
-            visibleArgs=Args();
-            shadowArgs=Args();
-            sunlight=new RenderTexture(4096,4096,0,RenderTextureFormat.RFloat,RenderTextureReadWrite.Linear)
+            // The first three faces meet at (0,0,0). The shadow pass
+            // mirrors just these faces to the light-facing corner.
+            cube.triangles=new[]{
+                0,2,3,0,3,1,  0,4,6,0,6,2,  0,1,5,0,5,4,
+                4,5,7,4,7,6,  1,3,7,1,7,5,  2,6,7,2,7,3
+            };
+            visibleArgs=Args(36);
+            shadowArgs=Args(18);
+            casterKernel=select.FindKernel("SelectCasters");
+            repackKernel=select.FindKernel("Repack");
+            sunlight=Atlas();
+            working=Atlas();
+        }
+
+        static RenderTexture Atlas()
+        {
+            return new RenderTexture(4096,4096,0,RenderTextureFormat.RHalf,RenderTextureReadWrite.Linear)
             {
                 name="District sunlight",filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp
             };
         }
 
-        static ComputeBuffer Args()
+        static ComputeBuffer Args(uint indices)
         {
             var args=new ComputeBuffer(1,5*sizeof(uint),ComputeBufferType.IndirectArguments);
-            args.SetData(new uint[]{36,0,0,0,0});
+            args.SetData(new uint[]{indices,0,0,0,0});
             return args;
+        }
+
+        static void Reserve(ref ComputeBuffer buffer,int count,int stride)
+        {
+            if(buffer!=null && buffer.count>=count) return;
+            buffer?.Release();
+            buffer=new ComputeBuffer(Mathf.NextPowerOfTwo(Math.Max(1,count)),stride);
+        }
+
+        void UploadBlocks(HorizonPlan.Snapshot data)
+        {
+            if(data.Runs.Count==0)
+            {
+                Reserve(ref blocks,Count,24);
+                blocks.SetData(data.Blocks);
+                return;
+            }
+            Reserve(ref spare,Count,24);
+            Reserve(ref runs,data.Runs.Count,16);
+            Reserve(ref incoming,data.Blocks.Count,24);
+            runs.SetData(data.Runs);
+            if(data.Blocks.Count>0) incoming.SetData(data.Blocks);
+            select.SetBuffer(repackKernel,"_Blocks",blocks);
+            select.SetBuffer(repackKernel,"_Incoming",incoming);
+            select.SetBuffer(repackKernel,"_Runs",runs);
+            select.SetBuffer(repackKernel,"_Next",spare);
+            select.SetInt("_RunCount",data.Runs.Count);
+            select.Dispatch(repackKernel,256,(data.Runs.Count+255)/256,1);
+            (spare,blocks)=(blocks,spare);
         }
 
         void Upload(HorizonPlan.Snapshot data)
         {
             radius=data.Radius;
+            rowsOnly=data.RowsOnly;
             basis=data.Basis;
-            Count=data.Blocks.Count;
+            Count=data.Count;
+            revision=Count==0 ? 0 : data.Revision;
+#if UNITY_EDITOR
+            Uploaded=data.Blocks.Count;
+#endif
             Rows=data.Rows;
             Groups=data.Batches;
             Buildings=data.Singles;
             Decks=data.Decks;
             Spans=data.Spans;
+            cursor=0;
             shadowDirty=true;
             if(Count==0) return;
-            if(axes==null || axes.count<data.Frames.Count)
+            Reserve(ref axes,data.Frames.Count,48);
+            if(visible==null || visible.count<Count)
             {
-                axes?.Release();
-                axes=new ComputeBuffer(Mathf.NextPowerOfTwo(data.Frames.Count),48);
-            }
-            if(blocks==null || blocks.count<Count)
-            {
-                blocks?.Release();
                 visible?.Release();
+                visible=new ComputeBuffer(Mathf.NextPowerOfTwo(Count),4,ComputeBufferType.Append);
+            }
+            // Above the highest possible group split only streets cast.
+            // One draw can finish those even during a fast orbital pan.
+            int capacity=Math.Max(Slice,Rows+Spans);
+            if(casters==null || casters.count<capacity)
+            {
                 casters?.Release();
-                int capacity=Mathf.NextPowerOfTwo(Count);
-                blocks=new ComputeBuffer(capacity,24);
-                visible=new ComputeBuffer(capacity,4,ComputeBufferType.Append);
-                casters=new ComputeBuffer(capacity,4,ComputeBufferType.Append);
+                casters=new ComputeBuffer(Mathf.NextPowerOfTwo(capacity),4,ComputeBufferType.Append);
             }
             axes.SetData(data.Frames);
-            blocks.SetData(data.Blocks);
+            UploadBlocks(data);
             select.SetBuffer(0,"_Axes",axes);
             select.SetBuffer(0,"_Blocks",blocks);
             select.SetBuffer(0,"_View",visible);
-            select.SetBuffer(0,"_Casters",casters);
+            select.SetBuffer(casterKernel,"_Blocks",blocks);
+            select.SetBuffer(casterKernel,"_Axes",axes);
+            select.SetBuffer(casterKernel,"_Casters",casters);
             select.SetInt("_Count",Count);
             material.SetBuffer("_Axes",axes);
             material.SetBuffer("_Blocks",blocks);
@@ -117,41 +181,69 @@ namespace FinityDemo
             props.SetBuffer("_Selected",visible);
             draw.Clear();
             draw.DrawMeshInstancedIndirect(cube,0,material,0,visibleArgs,0,props);
-            props.SetBuffer("_Selected",casters);
-            cast.Clear();
-            cast.SetRenderTarget(sunlight);
-            cast.ClearRenderTarget(false,true,Color.clear);
-            cast.DrawMeshInstancedIndirect(cube,0,material,1,shadowArgs,0,props);
+            castProps.SetBuffer("_Selected",casters);
         }
 
-        void Stream(PlanetFrame current)
+        // High above the group tier, the 120 km slant cut covers a smaller
+        // disc on the ground. Reserve 23 km for even the tallest mass
+        // (18 km parcel cap times the terminal height multiplier).
+        static float ExtraDrift(float altitude)
+        {
+            if(altitude<=HorizonPlan.GroupLimit) return 0;
+            const float range=HorizonPlan.RowRange;
+            float clearance=altitude-23000;
+            return range-Mathf.Sqrt(Mathf.Max(0,range*range-clearance*clearance));
+        }
+
+        void Stream(PlanetFrame current,float altitude,float extra)
         {
             if(pending!=null)
             {
-                if((loading.Origin-current.Origin).Length>HorizonPlan.Margin)
+                // Keep a useful in-flight result during high speed travel.
+                // Cancelling at the refresh threshold can starve the first load.
+                if((loading.Origin-current.Origin).Length>loadingRadius-1200)
                     cancellation.Cancel();
                 if(!pending.IsCompleted) return;
                 var job=pending;
                 pending=null;
+                bool tokenCancelled=cancellation.IsCancellationRequested;
                 cancellation.Dispose();
                 cancellation=null;
-                if(!job.IsCanceled) Upload(job.GetAwaiter().GetResult());
+                if(!job.IsCanceled)
+                {
+                    var data=job.GetAwaiter().GetResult();
+                    if(!tokenCancelled) Upload(data);
+                }
             }
             double drift=(basis.Origin-current.Origin).Length;
-            if(radius>=HorizonPlan.RowRange+HorizonPlan.Margin && drift<3000) return;
-            int next=radius==0 || drift>HorizonPlan.Margin ? 14000 :
-                radius<40000 ? 42000 : HorizonPlan.RowRange+HorizonPlan.Margin;
+            // High-altitude entry skips two invisible startup cuts. Start
+            // rebuilding groups above their first visible altitude on descent.
+            bool cold=radius==0 || drift>radius-1200;
+            bool streetsOnly=altitude>(rowsOnly ? 42000 : 46000);
+            const int full=HorizonPlan.RowRange+HorizonPlan.Margin;
+            if(radius==full && drift<3000+extra*.35f && (!rowsOnly || streetsOnly)) return;
+            int next=streetsOnly ? full : cold ? 14000 : radius<40000 ? 42000 : full;
             loading=current;
+            loadingRadius=next;
             cancellation=new CancellationTokenSource();
             var token=cancellation.Token;
-            pending=Task.Run(()=>planner.Build(current,next,token),token);
+            int source=next==full && !cold && (!rowsOnly || streetsOnly) && drift<60000 ? revision : 0;
+            pending=Task.Run(()=>planner.Build(current,next,source,streetsOnly,token),token);
         }
 
         public void Prepare(PlanetFrame frame,bool individual,bool tinted,float residentDeck)
         {
-            Stream(frame);
+            float altitude=camera.transform.position.y;
+            Stream(frame,altitude,ExtraDrift(altitude));
             float drift=(float)(basis.Origin-frame.Origin).Length;
-            Range=Count==0 || drift>HorizonPlan.Margin ? 0 : Mathf.Min(HorizonPlan.RowRange,radius-drift-600);
+            float clearance=Mathf.Max(0,altitude-23000);
+            // While a new cut is being prepared, retain the covered part of
+            // the old one. The analytical beams take over beyond their cache.
+            float available=radius-drift-600;
+            Range=Count==0 || available<=0 ? 0 : Mathf.Min(HorizonPlan.RowRange,
+                Mathf.Sqrt(available*available+clearance*clearance));
+            float beams=rowsOnly ? 0 : Mathf.Clamp(HorizonPlan.GroupRange+HorizonPlan.Margin-drift,0,
+                Mathf.Min(Range,HorizonPlan.GroupRange));
             if(Range<=0) { Hide(); return; }
             if(!attached)
             {
@@ -159,12 +251,7 @@ namespace FinityDemo
                 attached=true;
             }
             if(uses.Enabled!=tinted) uses.Toggle();
-            var transform=Matrix4x4.identity;
-            transform.SetColumn(0,frame.ToLocalDirection(basis.Right));
-            transform.SetColumn(1,frame.ToLocalDirection(basis.Up));
-            transform.SetColumn(2,frame.ToLocalDirection(basis.Forward));
-            var origin=frame.ToLocal(basis.Origin);
-            transform.SetColumn(3,new Vector4(origin.x,origin.y,origin.z,1));
+            var transform=ToWorld(frame,basis);
             material.SetMatrix("_HorizonToWorld",transform);
             select.SetMatrix("_HorizonToWorld",transform);
             GeometryUtility.CalculateFrustumPlanes(camera,planes);
@@ -176,32 +263,91 @@ namespace FinityDemo
             select.SetVectorArray("_Planes",equations);
             select.SetVector("_Eye",camera.transform.position);
             select.SetVector("_Ranges",new Vector4(individual ? (float)CityStream.DetailDistance : 0,
-                HorizonPlan.GroupRange,Range,0));
+                HorizonPlan.GroupRange,Range,rowsOnly ? 0 : HorizonPlan.GroupReach));
             select.SetFloat("_ResidentDeck",residentDeck);
-            // The shadow atlas belongs to the snapshot, not the moving
-            // tangent frame. A local rebase changes only the receiver matrix.
-            var sun=basis.ToLocalDirection(frame.ToGlobalDirection(Shader.GetGlobalVector("_AirSun")));
-            float altitude=camera.transform.position.y;
-            bool refresh=sun.y>0 && (shadowDirty || !sunlight.IsCreated() ||
-                (sun-previousSun).sqrMagnitude>1e-8f || Math.Abs(altitude-shadowAltitude)>1500);
-            Shader.SetGlobalVector("_DistrictSun",sun);
-            Shader.SetGlobalMatrix("_DistrictFrame",transform.inverse);
-            select.SetInt("_Cast",refresh ? 1 : 0);
             visible.SetCounterValue(0);
-            casters.SetCounterValue(0);
-            select.Dispatch(0,(Count+63)/64,1,1);
+            DispatchBlocks(0,Count);
             ComputeBuffer.CopyCount(visible,visibleArgs,4);
             Shader.SetGlobalFloat("_HorizonRange",Range);
-            Shader.SetGlobalFloat("_HorizonDeck",Mathf.Min(Range,HorizonPlan.GroupRange));
-            if(refresh)
+            Shader.SetGlobalFloat("_HorizonDeck",beams);
+            UpdateShadows(frame,transform);
+        }
+
+        void DispatchBlocks(int kernel,int count)
+        {
+            // D3D11 limits each axis to 65535 thread groups.
+            const int width=32768;
+            int groups=(count+63)/64;
+            select.Dispatch(kernel,Math.Min(width,groups),(groups+width-1)/width,1);
+        }
+
+        static Matrix4x4 ToWorld(PlanetFrame frame,PlanetFrame source)
+        {
+            var transform=Matrix4x4.identity;
+            transform.SetColumn(0,frame.ToLocalDirection(source.Right));
+            transform.SetColumn(1,frame.ToLocalDirection(source.Up));
+            transform.SetColumn(2,frame.ToLocalDirection(source.Forward));
+            var origin=frame.ToLocal(source.Origin);
+            transform.SetColumn(3,new Vector4(origin.x,origin.y,origin.z,1));
+            return transform;
+        }
+
+        void UpdateShadows(PlanetFrame frame,Matrix4x4 transform)
+        {
+            var direction=frame.ToGlobalDirection(Shader.GetGlobalVector("_AirSun"));
+            var sun=basis.ToLocalDirection(direction);
+            float altitude=camera.transform.position.y;
+            if(sun.y<=0)
             {
-                previousSun=sun;
-                shadowAltitude=altitude;
-                shadowDirty=false;
-                if(!sunlight.IsCreated()) sunlight.Create();
-                ComputeBuffer.CopyCount(casters,shadowArgs,4);
-                Graphics.ExecuteCommandBuffer(cast);
+                cursor=0;
+                Shader.SetGlobalVector("_DistrictSun",Vector3.zero);
+                return;
             }
+            if(cursor>0 && (!working.IsCreated() || (sun-castingSun).sqrMagnitude>.0001f)) cursor=0;
+            if(cursor>0 || shadowDirty || !sunlight.IsCreated() ||
+                (sun-previousSun).sqrMagnitude>1e-8f || Math.Abs(altitude-shadowAltitude)>1500)
+            {
+                cast.Clear();
+                cast.SetRenderTarget(working);
+                if(cursor==0)
+                {
+                    if(!working.IsCreated()) working.Create();
+                    cast.ClearRenderTarget(false,true,Color.clear);
+                    castingSun=sun;
+                    castingAltitude=altitude;
+                    castProps.SetVector("_CastSun",castingSun);
+                    var eye=transform.inverse.MultiplyPoint3x4(camera.transform.position);
+                    select.SetVector("_ShadowEye",eye);
+                    sliceSize=rowsOnly || eye.y>HorizonPlan.GroupLimit ? Count : Slice;
+                }
+                int size=Math.Min(sliceSize,Count-cursor);
+                select.SetInt("_SliceStart",cursor);
+                casters.SetCounterValue(0);
+                DispatchBlocks(casterKernel,size);
+                ComputeBuffer.CopyCount(casters,shadowArgs,4);
+                cast.DrawMeshInstancedIndirect(cube,0,material,1,shadowArgs,0,castProps);
+                Graphics.ExecuteCommandBuffer(cast);
+                cursor+=size;
+                if(cursor==Count)
+                {
+                    (working,sunlight)=(sunlight,working);
+                    shadowFrame=basis;
+                    previousSun=castingSun;
+                    shadowAltitude=castingAltitude;
+                    cursor=0;
+                    shadowDirty=false;
+                }
+            }
+            // Never sample an unfinished atlas. The previous map stays
+            // registered to its original streets across a floating rebase.
+            if(!sunlight.IsCreated() || (shadowFrame.Origin-frame.Origin).Length>2*HorizonPlan.Margin+ExtraDrift(altitude) ||
+                (shadowFrame.ToLocalDirection(direction)-previousSun).sqrMagnitude>.0001f)
+            {
+                Shader.SetGlobalVector("_DistrictSun",Vector3.zero);
+                return;
+            }
+            Shader.SetGlobalVector("_DistrictSun",previousSun);
+            Shader.SetGlobalMatrix("_DistrictFrame",ToWorld(frame,shadowFrame).inverse);
             Shader.SetGlobalTexture("_DistrictHeights",sunlight);
         }
 
@@ -223,10 +369,15 @@ namespace FinityDemo
             cast.Release();
             axes?.Release();
             blocks?.Release();
+            spare?.Release();
+            incoming?.Release();
+            runs?.Release();
             visible?.Release();
             casters?.Release();
             visibleArgs.Release();
             shadowArgs.Release();
+            working.Release();
+            GroundSurface.Release(working);
             sunlight.Release();
             GroundSurface.Release(sunlight);
             GroundSurface.Release(select);

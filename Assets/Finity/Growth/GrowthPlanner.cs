@@ -13,6 +13,23 @@ namespace Finity.Growth
         readonly bool surface;
         double landArea=CityPlan.Area;
         readonly GrowthProfile p;
+        // The horizon needs the same numbered solids for clearance tests
+        // and grouping, but no support graph or underground geometry.
+        public readonly struct SurfacePart
+        {
+            public readonly Part Kind;
+            public readonly Box Bounds;
+            public readonly int Group;
+            public readonly Function Use;
+            public readonly Size BatchSize;
+
+            internal SurfacePart(Part kind,Box bounds,int group,Function use=default,Size size=Size.L)
+            {
+                Kind=kind; Bounds=bounds; Group=group; Use=use; BatchSize=size;
+            }
+        }
+
+        List<SurfacePart> outline;
         readonly List<Volume> items=new List<Volume>();
         readonly List<Lot> ground=new List<Lot>();
         readonly List<Roof>[] arrivals;
@@ -36,8 +53,23 @@ namespace Finity.Growth
         public static IReadOnlyList<Volume> BuildSurface(GrowthProfile profile,int strip,
             IReadOnlyList<(int left,int end,int y,bool reserved)> rows,out IReadOnlyList<Box> cuts)
         {
+            return LayoutSurface(profile,strip,rows,null,out cuts).items.AsReadOnly();
+        }
+
+        public static void WriteSurface(GrowthProfile profile,int strip,
+            IReadOnlyList<(int left,int end,int y,bool reserved)> rows,List<SurfacePart> buffer)
+        {
+            if(buffer==null) throw new ArgumentNullException(nameof(buffer));
+            buffer.Clear();
+            LayoutSurface(profile,strip,rows,buffer,out _);
+        }
+
+        static GrowthPlanner LayoutSurface(GrowthProfile profile,int strip,
+            IReadOnlyList<(int left,int end,int y,bool reserved)> rows,List<SurfacePart> buffer,
+            out IReadOnlyList<Box> cuts)
+        {
             if(strip<96 || strip>320) throw new ArgumentOutOfRangeException(nameof(strip));
-            var planner=new GrowthPlanner(profile,strip,true);
+            var planner=new GrowthPlanner(profile,strip,true){outline=buffer};
             planner.landArea=0;
             cuts=Array.Empty<Box>();
             int chosen=-1,best=0;
@@ -61,8 +93,8 @@ namespace Finity.Growth
                     int radius=profile.Mine ? 100 : 20;
                     int reach=Math.Min(strip/2-8,profile.Mine ? 110 : 48);
                     int mid=row.y+strip/2;
-                    var pit=new List<Box>(planner.Underground(centre,mid-reach,2*reach,row.end-row.left,radius));
-                    cuts=pit.AsReadOnly();
+                    if(buffer==null)
+                        cuts=new List<Box>(planner.Underground(centre,mid-reach,2*reach,row.end-row.left,radius)).AsReadOnly();
                     int rim=radius+(profile.Mine ? 45 : 8);
                     Ground(row.left,centre-rim);
                     planner.Add(Part.Clearance,new Box(centre-rim,row.y,0,centre+rim,row.y+strip,int.MaxValue));
@@ -77,7 +109,7 @@ namespace Finity.Growth
                 }
             }
             for(int k=0;k<profile.Levels;k++) planner.Grow(k);
-            return planner.items.AsReadOnly();
+            return planner;
         }
 
         // External works use local coordinates. Overlapping reservations are
@@ -115,6 +147,11 @@ namespace Finity.Growth
 
         int Add(Part kind,Box bounds,int family=0,int generation=0,params int[] supports)
         {
+            if(outline!=null)
+            {
+                outline.Add(new SurfacePart(kind,bounds,family));
+                return outline.Count-1;
+            }
             int id=items.Count;
             items.Add(new Volume(id,kind,bounds,family,generation,supports));
             return id;
@@ -431,6 +468,11 @@ namespace Finity.Growth
                 int top=roof==null ? Terminal(k,Math.Clamp(q+.22*(Draw()-.5),0,1)) : roof.Z-Slab;
                 top=Math.Clamp(top,lot.Z+1,lot.Limit);
                 var box=new Box(x,y,lot.Z,x+b.Width,y+b.Length,top);
+                if(outline!=null)
+                {
+                    outline.Add(new SurfacePart(Part.Building,box,group,use,b.Size));
+                    continue;
+                }
                 int id=items.Count;
                 int[] supports=lot.Support<0 ? Array.Empty<int>() : new[]{lot.Support};
                 items.Add(new Volume(id,Part.Building,box,group,k,supports,use,b.Size));
@@ -440,6 +482,12 @@ namespace Finity.Growth
 
         bool Clear(Box box)
         {
+            if(outline!=null)
+            {
+                foreach(var v in outline)
+                    if(box.Intersects(v.Bounds)) return false;
+                return true;
+            }
             foreach(var v in items)
                 if(box.Intersects(v.Bounds)) return false;
             return true;
@@ -463,10 +511,10 @@ namespace Finity.Growth
                     if(other.X>r.End && !Clear(new Box(r.End,r.Y,r.Z-Slab,other.X,r.Y+Strip,int.MaxValue))) break;
                     r.End=other.End;
                     r.Area+=other.Area;
-                    r.Buildings.AddRange(other.Buildings);
+                    if(outline==null) r.Buildings.AddRange(other.Buildings);
                     i++;
                 }
-                int deck=Add(Part.Deck,new Box(r.X,r.Y,r.Z-Slab,r.End,r.Y+Strip,r.Z),0,k,r.Buildings.ToArray());
+                int deck=Add(Part.Deck,new Box(r.X,r.Y,r.Z-Slab,r.End,r.Y+Strip,r.Z),0,k,outline==null ? r.Buildings.ToArray() : Array.Empty<int>());
                 var lot=new Lot(r.X,r.End,r.Y,r.Z,deck);
                 if(lots.Count>0)
                 {

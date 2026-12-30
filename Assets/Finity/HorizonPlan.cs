@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using Finity.Growth;
 using UnityEngine;
 
@@ -11,6 +12,7 @@ namespace FinityDemo
     internal sealed class HorizonPlan
     {
         public const int GroupRange=35000, RowRange=120000, Margin=6000;
+        public const int GroupLimit=GroupRange+3000, GroupReach=GroupLimit+Margin;
         readonly PlanetCells cells;
         readonly UrbanSurvey cities;
         readonly IReadOnlyList<BridgeArc> arcs;
@@ -18,12 +20,14 @@ namespace FinityDemo
         // Only one build runs at a time. ComputeBuffer.SetData copies before
         // the next build starts, so the large staging arrays can be reused.
         readonly Snapshot staging=new Snapshot();
+        readonly Scratch[] workers=new Scratch[Math.Clamp(Environment.ProcessorCount/2,1,4)];
 
         public HorizonPlan(PlanetCells cells,UrbanSurvey cities,IReadOnlyList<BridgeArc> arcs)
         {
             this.cells=cells;
             this.cities=cities;
             this.arcs=arcs;
+            for(int i=0;i<workers.Length;i++) workers[i]=new Scratch();
         }
 
         // Tile axes stay in the snapshot's tangent frame. One transform
@@ -57,10 +61,25 @@ namespace FinityDemo
             }
         }
 
+        // One run per street tile. A negative source encodes an offset
+        // in the new upload. Other offsets address the last published GPU buffer.
+        public readonly struct Run
+        {
+            public readonly int Source,Target,Length;
+            public readonly uint Tile;
+            public Run(int source,int target,int length,uint tile)
+            {
+                Source=source; Target=target; Length=length; Tile=tile;
+            }
+        }
+
         public sealed class Snapshot
         {
             public PlanetFrame Basis;
-            public int Radius;
+            public int Radius,Revision;
+            public bool RowsOnly;
+            public readonly List<Run> Runs=new();
+            public int Count=>Rows+Batches+Spans;
             public readonly List<Axes> Frames=new();
             public readonly List<Block> Blocks=new();
             public int Singles,Batches,Decks,Rows,Spans;
@@ -68,23 +87,35 @@ namespace FinityDemo
             {
                 Basis=basis;
                 Radius=radius;
+                Revision++;
+                Runs.Clear();
                 Frames.Clear();
                 Blocks.Clear();
                 Singles=Batches=Decks=Rows=Spans=0;
             }
         }
 
+        // Resident tiles retain only their address, transform and GPU range.
+        // The generation graph and per-building arrays die with the work item.
         sealed class Tile
         {
-            public readonly CityFrontage Plan;
-            public readonly List<Block> Rows=new();
-            public List<Block> Batches;
-            public int Singles,Decks;
+            public readonly CityGrid Grid;
+            public readonly int Column,Band;
+            public readonly PlanetFrame Frame;
+            public int Revision,Offset,Singles,Decks,Batches,Rows;
+            public bool Detailed;
+            public List<Block> Fresh;
+
             public Tile(CityFrontage plan)
             {
-                Plan=plan;
-                Terraces(plan,Rows);
+                Grid=plan.Grid; Column=plan.Column; Band=plan.Band; Frame=plan.Frame;
             }
+        }
+
+        sealed class Scratch
+        {
+            public readonly List<GrowthPlanner.SurfacePart> Parts=new();
+            public readonly List<Block> Output=new();
         }
 
         static uint Tint(int value,int use)
@@ -96,7 +127,7 @@ namespace FinityDemo
         // A batch is contiguous in construction order. Only merge a complete
         // rectangular family on one datum. Terminal roofs often differ even
         // when they have the same Group. Never bridge over a lower member.
-        internal static void Collapse(IReadOnlyList<Volume> parts,int seed,List<Block> result,
+        internal static void Collapse(List<GrowthPlanner.SurfacePart> parts,int seed,List<Block> result,
             out int singles,out int decks)
         {
             singles=decks=0;
@@ -131,8 +162,8 @@ namespace FinityDemo
                 for(int j=start;j<last;j++)
                 {
                     var v=parts[j];
-                    int value=level && i>start+1 ? 126 : (v.Group*67+v.Id*7+seed)&255;
-                    result.Add(new Block(level ? b : v.Bounds,Tint(value,(int)v.PrimaryUse.Value),cols,rows,0));
+                    int value=level && i>start+1 ? 126 : (v.Group*67+j*7+seed)&255;
+                    result.Add(new Block(level ? b : v.Bounds,Tint(value,(int)v.Use),cols,rows,0));
                 }
             }
         }
@@ -167,23 +198,93 @@ namespace FinityDemo
             }
         }
 
-        List<Tile> Layout(CellId id,List<BridgeArc> tracks)
+        // Parallel workers own disjoint districts. Only the coordinator
+        // mutates the cache or assigns snapshot indices, in distance order.
+        void PrepareTiles(List<CellId> ids,List<BridgeArc> tracks,PlanetVector origin,
+            int radius,int resident,bool rowsOnly,CancellationToken cancel)
         {
-            var grid=new CityGrid(cells,cities,id);
-            var land=cells.GetCell(id);
-            var list=new List<Tile>();
-            foreach(var t in grid.Tiles(land))
+            var pages=new List<Tile>[ids.Count];
+            for(int i=0;i<ids.Count;i++) districts.TryGetValue(ids[i],out pages[i]);
+            var options=new ParallelOptions { CancellationToken=cancel };
+            int next=-1;
+            Parallel.For(0,workers.Length,options,w=>
             {
-                var plan=new CityFrontage(cells,cities,grid,t.x,t.y,tracks,true);
-                if(plan.Rows.Count>0) list.Add(new Tile(plan));
-            }
-            return list;
+                var scratch=workers[w];
+                var output=scratch.Output;
+                output.Clear();
+                int i;
+                while((i=Interlocked.Increment(ref next))<ids.Count)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if(pages[i]!=null)
+                    {
+                        foreach(var tile in pages[i]) Prepare(tile,null);
+                        continue;
+                    }
+                    var grid=new CityGrid(cells,cities,ids[i]);
+                    var page=pages[i]=new List<Tile>();
+                    foreach(var t in grid.Tiles(cells.GetCell(ids[i])))
+                    {
+                        var plan=new CityFrontage(cells,cities,grid,t.x,t.y,tracks,true);
+                        if(plan.Rows.Count==0) continue;
+                        var tile=new Tile(plan);
+                        page.Add(tile);
+                        Prepare(tile,plan);
+                    }
+                }
+
+                void Prepare(Tile tile,CityFrontage plan)
+                {
+                    double dist=(tile.Frame.Origin-origin).Length;
+                    if(dist>radius+1200) return;
+                    bool detailed=!rowsOnly && dist<=GroupReach;
+                    if(resident!=0 && tile.Revision==resident)
+                    {
+                        if(tile.Detailed==detailed) return;
+                        if(!detailed)
+                        {
+                            // Rows follow the batches in every tile. The tail
+                            // stays a valid subrange even if this job is cancelled.
+                            tile.Offset+=tile.Batches;
+                            tile.Batches=tile.Singles=tile.Decks=0;
+                            tile.Detailed=false;
+                            return;
+                        }
+                    }
+                    cancel.ThrowIfCancellationRequested();
+                    // Invalidate before writing. A cancelled job cannot publish
+                    // offsets into a buffer that was never sent to the GPU.
+                    tile.Revision=0;
+                    tile.Detailed=detailed;
+                    tile.Fresh=output;
+                    tile.Offset=output.Count;
+                    tile.Singles=tile.Decks=0;
+                    plan??=new CityFrontage(cells,cities,tile.Grid,tile.Column,tile.Band,tracks,true);
+                    if(detailed)
+                    {
+                        GrowthPlanner.WriteSurface(plan.Profile,CityGrid.Strip,plan.Rows,scratch.Parts);
+                        Collapse(scratch.Parts,plan.Profile.Seed,output,out tile.Singles,out tile.Decks);
+                    }
+                    tile.Batches=output.Count-tile.Offset;
+                    Terraces(plan,output);
+                    tile.Rows=output.Count-tile.Offset-tile.Batches;
+                    uint salt=unchecked((uint)plan.Profile.Seed*2654435761u)&0xff000000u;
+                    for(int j=tile.Offset;j<output.Count;j++)
+                    {
+                        var block=output[j];
+                        block.Pattern|=salt;
+                        output[j]=block;
+                    }
+                }
+            });
+            for(int i=0;i<ids.Count;i++) districts[ids[i]]=pages[i];
         }
 
-        public Snapshot Build(PlanetFrame basis,int radius,CancellationToken cancel)
+        public Snapshot Build(PlanetFrame basis,int radius,int resident,bool rowsOnly,CancellationToken cancel)
         {
             var data=staging;
             data.Reset(basis,radius);
+            data.RowsOnly=rowsOnly;
             var ids=new List<CellId>();
             cells.QueryRadius(basis.Origin,radius+2000,ids,CityGrid.Level);
             var tracks=new List<BridgeArc>();
@@ -193,16 +294,16 @@ namespace FinityDemo
                 double s=Math.Clamp(arc.Station(basis.Up),0,arc.Length);
                 if((arc.Normal(s)-basis.Up).Length*arc.Radius<radius+30000) tracks.Add(arc);
             }
+            PrepareTiles(ids,tracks,basis.Origin,radius,resident,rowsOnly,cancel);
             var active=new HashSet<CellId>(ids);
             // Give the depth buffer a head start with nearby districts.
             var order=new List<(double distance,CellId id)>(ids.Count);
             foreach(var id in ids)
             {
                 cancel.ThrowIfCancellationRequested();
-                if(!districts.TryGetValue(id,out var tiles))
-                    districts[id]=tiles=Layout(id,tracks);
+                var tiles=districts[id];
                 if(tiles.Count!=0)
-                    order.Add(((tiles[0].Plan.Grid.Chart.Origin-basis.Origin).LengthSquared,id));
+                    order.Add(((tiles[0].Grid.Chart.Origin-basis.Origin).LengthSquared,id));
             }
             order.Sort((a,b)=>a.distance.CompareTo(b.distance));
             foreach(var entry in order)
@@ -211,45 +312,39 @@ namespace FinityDemo
                 var tiles=districts[entry.id];
                 foreach(var tile in tiles)
                 {
-                    var plan=tile.Plan;
-                    double dist=(plan.Frame.Origin-basis.Origin).Length;
-                    if(dist>radius+1200) continue;
+                    int length=tile.Batches+tile.Rows;
+                    if(length==0 || (tile.Frame.Origin-basis.Origin).Length>radius+1200) continue;
                     uint index=(uint)data.Frames.Count;
-                    data.Frames.Add(new Axes(basis,plan.Frame));
-                    byte salt=unchecked((byte)(plan.Profile.Seed*2654435761u>>24));
-                    if(dist<GroupRange+3000+Margin)
+                    data.Frames.Add(new Axes(basis,tile.Frame));
+                    bool reuse=resident!=0 && tile.Revision==resident;
+                    if(resident!=0)
+                        data.Runs.Add(new Run(reuse ? tile.Offset : ~data.Blocks.Count,data.Count,length,index));
+                    if(!reuse)
                     {
-                        if(tile.Batches==null)
+                        for(int i=tile.Offset;i<tile.Offset+length;i++)
                         {
-                            var parts=GrowthPlanner.BuildSurface(plan.Profile,CityGrid.Strip,plan.Rows,out _);
-                            tile.Batches=new List<Block>();
-                            Collapse(parts,plan.Profile.Seed,tile.Batches,out tile.Singles,out tile.Decks);
+                            var block=tile.Fresh[i];
+                            block.Tile=index;
+                            data.Blocks.Add(block);
                         }
-                        data.Singles+=tile.Singles;
-                        data.Decks+=tile.Decks;
-                        data.Batches+=tile.Batches.Count;
-                        Add(tile.Batches,index,salt);
+                        tile.Fresh=null;
                     }
-                    else tile.Batches=null;
-                    data.Rows+=tile.Rows.Count;
-                    Add(tile.Rows,index,salt);
+                    tile.Revision=data.Revision;
+                    tile.Offset=data.Count;
+                    data.Singles+=tile.Singles;
+                    data.Decks+=tile.Decks;
+                    data.Batches+=tile.Batches;
+                    data.Rows+=tile.Rows;
                 }
             }
             foreach(var id in new List<CellId>(districts.Keys))
                 if(!active.Contains(id)) districts.Remove(id);
-            AddTransport(data,tracks);
+            int beams=data.Blocks.Count;
+            if(!rowsOnly) AddTransport(data,tracks);
+            if(resident!=0 && data.Spans!=0)
+                data.Runs.Add(new Run(~beams,data.Count-data.Spans,data.Spans,0));
+            cancel.ThrowIfCancellationRequested();
             return data;
-
-            void Add(List<Block> blocks,uint tile,byte salt)
-            {
-                foreach(var block in blocks)
-                {
-                    var v=block;
-                    v.Tile=tile;
-                    v.Pattern|=(uint)salt<<24;
-                    data.Blocks.Add(v);
-                }
-            }
         }
 
         // Sample the same curved, split and elevated sections as BridgeMesh.
