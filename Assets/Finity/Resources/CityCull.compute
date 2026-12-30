@@ -6,9 +6,12 @@ AppendStructuredBuffer<uint> _View;
 AppendStructuredBuffer<uint> _Casters;
 float4 _Planes[6];
 float3 _Eye;
+float3 _LocalEye;
+float _HorizonDistance;
 float4 _Ranges;
 float _ResidentDeck;
 float _StreetCut;
+float _PixelsPerRadian;
 int _Count;
 int _SliceStart;
 float3 _ShadowEye;
@@ -28,13 +31,26 @@ void SelectBlocks(uint3 id:SV_DispatchThreadID)
     // Both plans hash the same chart/column/band. The far cut stores
     // metre coordinates in the district, the inner cut in the tile.
     float boundary=_StreetCut*(.84+.16*((b.pattern>>20)&15u)/15.0);
-    if(tier==3)
+    if(tier>=3)
     {
+        // All descendants of the 3200 x 1024 m rectangle must agree,
+        // including when its centre falls in the neighbouring district.
+        float2 extent=float2(3200,1024);
+        float2 group=(floor(middle/extent)+.5)*extent;
+        float3 anchor=Project(t,float3(group.x,-dot(group,group)/12742000,group.y));
+        float3 ray=anchor-_Eye;
+        float depth=max(1,length(ray));
+        float facing=abs(dot(ray,mul((float3x3)_HorizonToWorld,t.up)))/depth;
+        // Merge sooner when foreshortened, later with a longer lens.
+        float seed=frac(dot(group/extent,float2(.7548777,.5698403)));
+        float split=clamp(_PixelsPerRadian*lerp(180,240,facing),153000,193000)+54000*(seed-.5);
+        bool merged=depth>=split || (b.pattern&0x80000000u)!=0;
+        if(merged!=(tier==4)) return;
         float2 size=float2(1600,1024);
         float2 centre=(floor(middle/size)+.5)*size;
         float3 base=Project(t,float3(centre.x,-dot(centre,centre)/12742000,centre.y));
-        dist=distance(_Eye,base);
-        if(dist<boundary-2 || dist>_Ranges.z+1200) return;
+        dist=tier==4 ? depth : distance(_Eye,base);
+        if(dist<boundary-2 || dist>_Ranges.z+2000) return;
     }
     else if(tier==2)
     {
@@ -57,7 +73,22 @@ void SelectBlocks(uint3 id:SV_DispatchThreadID)
     if(tier!=2 && dist<_Ranges.x) return;
     [unroll] for(int k=0;k<6;k++)
         if(dot(_Planes[k],float4(c,1)) < -radius) return;
-    _View.Append(id.x);
+    // The farthest visible point lies within the sum of the two tangent
+    // distances from the eye and roof. Include the complete footprint.
+    if(dist>_HorizonDistance+2000+sqrt(z.y*(12742000+z.y))) return;
+    // Pass the camera-facing octant in the upper bits of the instance
+    // index. Only its three faces can contribute to this view.
+    float3 eye=_LocalEye-t.origin;
+    float3 local=float3(dot(eye,t.right),dot(eye,t.up),dot(eye,t.forward));
+    float3 centre=(lo+hi)*.5;
+    float3 toward=local-centre;
+    if(tier!=2)
+    {
+        toward.xz-=centre.xz*(local.y/6371000);
+        if(tier>=3) toward.y+=dot(centre.xz,local.xz-centre.xz*.5)/6371000;
+    }
+    uint3 flip=(uint3)step(0,toward);
+    _View.Append(id.x|(flip.x<<29)|(flip.y<<30)|(flip.z<<31));
 }
 
 // Freeze tier selection in the atlas frame while the camera keeps moving.

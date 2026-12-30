@@ -43,12 +43,11 @@ struct AirPath
 // The shell is clipped by the first surface. Parameterize distance quadratically
 // on either side of closest approach so dense, low air gets the most samples
 // whether looking up, down or along the limb.
-AirPath ClearAir(float3 direction,float distanceKm)
+AirPath IntegrateAir(float3 eye,float3 direction,float distanceKm)
 {
     AirPath result;
     result.transmission=1;
     result.radiance=0;
-    float3 eye=AirPoint(_WorldSpaceCameraPos);
     float closest=-dot(eye,direction);
     float3 tangent=eye+closest*direction;
     float tangentSq=dot(tangent,tangent);
@@ -92,6 +91,11 @@ AirPath ClearAir(float3 direction,float distanceKm)
     return result;
 }
 
+AirPath ClearAir(float3 direction,float distanceKm)
+{
+    return IntegrateAir(AirPoint(_WorldSpaceCameraPos),direction,distanceKm);
+}
+
 // Scene colours are authored in display space. Accumulate light in linear
 // space and reserve a soft shoulder for forward scattering and the solar disc.
 float3 AirDisplay(float3 light)
@@ -108,16 +112,14 @@ float3 AerialPerspective(float3 rgb,float3 delta)
     return AirDisplay(rgb*rgb*path.transmission+path.radiance);
 }
 
+#include "SolarDisc.hlsl"
+
 float3 AirSky(float3 direction)
 {
     float3 eye=AirPoint(_WorldSpaceCameraPos);
     float mu=dot(normalize(eye),direction);
     if(mu<HorizonCosine(max(0,length(eye)-GroundRadius))) return 0;
     AirPath path=ClearAir(direction,1e7);
-    float angle=length(direction-_AirSun);
-    float pixel=2/(_ScreenParams.y*abs(UNITY_MATRIX_P._m11));
-    float disc=1-smoothstep(SunRadius-.5*pixel,SunRadius+.5*pixel,angle);
-    float glare=.18*exp(-angle*65)+.025*exp(-angle*16);
-    return AirDisplay(path.radiance+path.transmission*_AirEnergy*(disc*12+glare));
+    return AirDisplay(path.radiance+SolarDisc(eye,direction,path.transmission));
 }
 #endif

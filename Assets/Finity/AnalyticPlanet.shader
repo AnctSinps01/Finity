@@ -338,7 +338,7 @@ Shader "Finity/AnalyticPlanet"
                 {
                     float3 p=_WorldSpaceCameraPos+ray*groundDistance;
                     float shadow=CitySun(p);
-                    color=float3(.42,.41,.38)*Daylight(p,normalize(AirPoint(p)),shadow);
+                    color=CityRock*Daylight(p,normalize(AirPoint(p)),shadow);
                 }
                 else if(groundHit && _BridgeAir>0 && _PlanMode==0)
                 {
@@ -388,7 +388,7 @@ Shader "Finity/AnalyticPlanet"
                 // Local Unity geometry and analytic intersections share metre depth.
                 float4 clipPosition=mul(UNITY_MATRIX_P,float4(float3(rayLocal.xy,-rayLocal.z)*surfaceDistance,1));
                 FragmentOutput output;
-                if(physical) color=AerialPerspective(color,ray*surfaceDistance);
+                if(physical) color=CityPerspective(color,ray*surfaceDistance);
                 else if(_BridgeAir>0 && _PlanMode==0) color=BridgeHaze(color,ray,surfaceDistance);
                 output.color=half4(color,1);
                 output.depth=clipPosition.z/clipPosition.w;

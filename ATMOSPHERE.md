@@ -11,8 +11,15 @@ Play 默认落在日侧。太阳相对星球固定，可以从 City globe 转到
 1. [OrbitPreview](Assets/Finity/OrbitPreview.cs) 在城市阴影更新前绑定太阳。相机和场景用局部切线空间、米、Y 朝上。[PlanetAtmosphere](Assets/Finity/PlanetAtmosphere.cs) 管理着色器全局参数、光学查找表和镜头合成，退出时释放资源。当前按单主相机设计。
 2. [AirProfile](Assets/Finity/AirProfile.hlsl) 集中定义球半径 6371 公里、大气顶 100 公里、分子与气溶胶标高 8 和 1.2 公里、臭氧层及相函数。消光系数为每公里，太阳视直径约 0.53 度。光学计算用三个颜色波段。
 3. [SolarTransmission](Assets/Finity/SolarTransmission.shader) 预积分两张半精度浮点表。第一张以高度和相对地平线的太阳方向查询直射光透过率。第二张对 48 个方向积分，考虑平均地表反射，以各向同性回返光的几何级数近似多次散射。两张表在创建或资源丢失时计算，日夜变化与相机移动复用它们。
-4. [PlanetAtmosphere.hlsl](Assets/Finity/PlanetAtmosphere.hlsl) 的 Daylight 负责直射光、天光与局部阴影。ClearAir 把视线裁在球壳入口、出口和可见表面之间，将采样集中到最接近地面的部分，每段视线取 2–16 步。AirSky 与 AerialPerspective 都使用这条光路。行星遮挡太阳，场景几何通过深度遮挡天空。
+4. [PlanetAtmosphere.hlsl](Assets/Finity/PlanetAtmosphere.hlsl) 的 Daylight 负责直射光、天光与局部阴影。ClearAir 调用 IntegrateAir，把视线裁在球壳入口、出口和可见表面之间，将采样集中到最接近地面的部分，每段视线取 2–16 步。AirSky 与 AerialPerspective 都使用这条光路。行星遮挡太阳，场景几何通过深度遮挡天空。
 5. AirPath 输出透过率 T 和入射散射光 L。表面光与空气在线性空间按 L + T × 表面光合成，最后做高光压缩。[AtmosphereBloom](Assets/Finity/AtmosphereBloom.shader) 对画面中的可见高光分五级扩散，独立于物理消光。提高镜头辉光不会把空气变厚。
+6. [SolarDisc](Assets/Finity/SolarDisc.hlsl) 只给天空中的太阳成像。日面保留约 0.53° 的视直径，按各条视线的透过率显色，盘缘有分色的临边昏暗。光晕在日面上中下取样估计透射光量，观察点在大气外时先求球壳入口。按镜头投影调整扩散宽度，广角下高亮部分看起来比日面大，长焦能分辨盘缘。扩散曲线和亮度按当前曝光校准，不修改照亮建筑和大气的方向光。
+
+## 城市远景的空气透视
+
+[CityHorizon](Assets/Finity/CityHorizon.cs) 为当前相机缓存一张 128 × 640 的半精度浮点表，约 640 KiB。左右两半分别保存透过率和散射光。横向采样 64 个切平面距离，纵向按终点高度分为 20 层，每层采样 32 个相对太阳方位。相机位置、太阳方向或能量改变时，使用相同的 IntegrateAir 重新计算，原地转头可以直接复用。[CityPerspective](Assets/Finity/CityAir.hlsl) 在光路之间插值，再与街区、解析地面和球面城市的表面光合成。距离小于 4 公里、超过 460 公里或远景未就绪时直接积分。天空、单栋和近场高架继续直接积分。
+
+该表依赖球对称的空气密度分布，关于太阳和当地竖直方向构成的平面对称。引入局部天气时，需要单独处理不满足这种对称性的光路。
 
 ## 扩展与边界
 

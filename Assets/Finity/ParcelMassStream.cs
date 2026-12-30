@@ -41,7 +41,6 @@ namespace FinityDemo
         readonly GameObject rootObject;
         readonly PlanetAnchor anchor;
         readonly Material material;
-        readonly Texture2D regionalHeight;
 
         CityStream nearCity;
         bool visibleEnabled = true;
@@ -85,8 +84,6 @@ namespace FinityDemo
             for (int i = 0; i < 8; i++) palette[i] = AtlasView.UseColor(i);
             material.SetColorArray("_UseTints", palette);
             material.SetFloat("_ShowUses", 0f);
-            regionalHeight = RegionalHeight(cities.Fields);
-            material.SetTexture("_RegionalHeight", regionalHeight);
             roofs=RoofSample(world.Cells.Seed);
             material.SetTexture("_RoofSample",roofs);
             material.SetVector("_RoofScale",new Vector4(1f/(SampleTiles*CityGrid.Width),
@@ -96,27 +93,6 @@ namespace FinityDemo
             anchor = rootObject.AddComponent<PlanetAnchor>();
             world.AdaptiveUpdated += OnAdaptiveUpdated;
             ApplyLevelCap(true);
-        }
-
-        // A single linear channel keeps orbital colour continuous across parcel
-        // and LOD boundaries. The original field and all parcel heights stay intact.
-        static Texture2D RegionalHeight(UrbanFields field)
-        {
-            var map = new Texture2D(UrbanFields.Width, UrbanFields.Height,
-                TextureFormat.R8, false, true)
-            {
-                name = "Orbital construction height", hideFlags = HideFlags.DontSave,
-                wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,
-                filterMode = FilterMode.Bilinear
-            };
-            var data = map.GetRawTextureData<byte>();
-            for (int i=0; i<data.Length; i++)
-            {
-                float h = field[i].Height;
-                data[i] = (byte)(255*h/(h+480f)+.5f);
-            }
-            map.Apply(false,true);
-            return map;
         }
 
         void ApplyLevelCap(bool active)
@@ -332,7 +308,6 @@ namespace FinityDemo
             buildFrame = space.Frame;
             hasBuildFrame = true;
             anchor.Bind(space, buildFrame.Origin, buildFrame.Rotation);
-            material.SetMatrix("_ParcelToPlanet", Matrix4x4.Rotate(buildFrame.Rotation));
 
             surface.Clear();
 
@@ -483,7 +458,6 @@ namespace FinityDemo
             if (rootObject != null) rootObject.SetActive(false);
             batch?.Dispose();
             GroundSurface.Release(roofs);
-            GroundSurface.Release(regionalHeight);
             GroundSurface.Release(material);
             GroundSurface.Release(rootObject);
         }

@@ -26,6 +26,8 @@ namespace FinityDemo
         readonly int casterKernel,repackKernel;
         readonly MaterialPropertyBlock castProps=new();
         RenderTexture sunlight,working;
+        readonly RenderTexture paths;
+        Vector3 lastEye,lastSun,lastEnergy;
         PlanetFrame shadowFrame;
         Vector3 castingSun;
         float castingAltitude;
@@ -91,15 +93,18 @@ namespace FinityDemo
             var corners=new Vector3[8];
             for(int i=0;i<8;i++) corners[i]=new Vector3(i&1,(i>>1)&1,(i>>2)&1);
             cube.vertices=corners;
-            // The first three faces meet at (0,0,0). The shadow pass
-            // mirrors just these faces to the light-facing corner.
+            // Both passes mirror these faces to the visible corner.
             cube.triangles=new[]{
-                0,2,3,0,3,1,  0,4,6,0,6,2,  0,1,5,0,5,4,
-                4,5,7,4,7,6,  1,3,7,1,7,5,  2,6,7,2,7,3
+                0,2,3,0,3,1,  0,4,6,0,6,2,  0,1,5,0,5,4
             };
-            visibleArgs=Args(36);
+            visibleArgs=Args(18);
             repackKernel=select.FindKernel("Repack");
             if(distant) return;
+            // Two 64 x 32 angular/range tables side by side, 20 height slices.
+            paths=new RenderTexture(128,640,0,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear)
+            {
+                name="City aerial perspective",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
+            };
             shadowArgs=Args(18);
             casterKernel=select.FindKernel("SelectCasters");
             sunlight=Atlas();
@@ -272,11 +277,32 @@ namespace FinityDemo
             float cut=outer.Range>Range ? Range : -1;
             float beams=rowsOnly ? 0 : Mathf.Clamp(HorizonPlan.GroupRange+HorizonPlan.Margin-drift,0,
                 Mathf.Min(Range,HorizonPlan.GroupRange));
+            if(combined>0) PrepareAir();
             DrawCut(frame,individual,tinted,residentDeck,cut);
             outer.DrawCut(frame,individual,tinted,residentDeck,cut);
             Shader.SetGlobalFloat("_HorizonRange",combined);
             Shader.SetGlobalFloat("_HorizonDeck",beams);
             if(Range<=0) Shader.SetGlobalVector("_DistrictSun",Vector3.zero);
+        }
+
+        // Paths are rotationally symmetric about the local vertical and sun
+        // plane. Turning the camera alone cannot invalidate their integrals.
+        void PrepareAir()
+        {
+            Vector3 eye=camera.transform.position;
+            Vector3 sun=Shader.GetGlobalVector("_AirSun"),energy=Shader.GetGlobalVector("_AirEnergy");
+            if(paths.IsCreated() && eye.Equals(lastEye) && sun.Equals(lastSun) && energy.Equals(lastEnergy)) return;
+            var previous=RenderTexture.active;
+            try
+            {
+                material.SetVector("_CityEye",eye);
+                Graphics.Blit(null,paths,material,2);
+            }
+            finally { RenderTexture.active=previous; }
+            Shader.SetGlobalTexture("_CityPaths",paths);
+            lastEye=eye;
+            lastSun=sun;
+            lastEnergy=energy;
         }
 
         float Covered(float altitude,float drift,float range)
@@ -307,9 +333,13 @@ namespace FinityDemo
             }
             select.SetVectorArray("_Planes",equations);
             select.SetVector("_Eye",camera.transform.position);
+            select.SetVector("_LocalEye",transform.inverse.MultiplyPoint3x4(camera.transform.position));
+            float h=Mathf.Max(0,camera.transform.position.y);
+            select.SetFloat("_HorizonDistance",Mathf.Sqrt(h*(12742000+h)));
             select.SetVector("_Ranges",new Vector4(individual ? (float)CityStream.DetailDistance : 0,
                 HorizonPlan.GroupRange,Range,rowsOnly ? 0 : HorizonPlan.GroupReach));
             select.SetFloat("_StreetCut",cut);
+            select.SetFloat("_PixelsPerRadian",.5f*camera.scaledPixelHeight*Mathf.Abs(camera.projectionMatrix.m11));
             select.SetFloat("_ResidentDeck",residentDeck);
             visible.SetCounterValue(0);
             DispatchBlocks(0,Count);
@@ -408,6 +438,7 @@ namespace FinityDemo
             Shader.SetGlobalFloat("_HorizonRange",0);
             Shader.SetGlobalFloat("_HorizonDeck",0);
             Shader.SetGlobalTexture("_DistrictHeights",null);
+            Shader.SetGlobalTexture("_CityPaths",null);
             cancellation?.Cancel();
             cancellation?.Dispose();
             draw.Release();
@@ -421,6 +452,7 @@ namespace FinityDemo
             casters?.Release();
             visibleArgs.Release();
             shadowArgs?.Release();
+            if(paths!=null) { paths.Release(); GroundSurface.Release(paths); }
             if(working!=null) { working.Release(); GroundSurface.Release(working); }
             if(sunlight!=null) { sunlight.Release(); GroundSurface.Release(sunlight); }
             GroundSurface.Release(select);

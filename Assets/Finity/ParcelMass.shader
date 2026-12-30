@@ -19,9 +19,6 @@ Shader "Finity/ParcelMass"
 
             sampler2D _RoofSample;
             float2 _RoofScale;
-            sampler2D _RegionalHeight;
-            float4 _RegionalHeight_TexelSize;
-            float4x4 _ParcelToPlanet;
 
             // All three heights come from the same welded cut as CPU picking.
             struct Sector
@@ -41,9 +38,8 @@ Shader "Finity/ParcelMass"
                 float3 normal : TEXCOORD1;
                 float2 meta   : TEXCOORD2;
                 float2 street : TEXCOORD3;
-                float3 planet : TEXCOORD4;
-                float2 light : TEXCOORD5;
-                float4 tint   : COLOR;
+                float2 light : TEXCOORD4;
+                nointerpolation float role : TEXCOORD5;
             };
 
             Output Vert(float3 vertex : POSITION)
@@ -64,7 +60,6 @@ Shader "Finity/ParcelMass"
                 o.world = mul(unity_ObjectToWorld, float4(p,1)).xyz;
                 o.clip = UnityWorldToClipPos(o.world);
                 o.normal = UnityObjectToWorldNormal(up);
-                o.planet = mul((float3x3)_ParcelToPlanet,up);
                 float2 edges = ((s.edgesAndUse >> uint2(0,8)) & 255u)/255.0;
                 o.meta = float2(height,dot(w,float3(s.coverage,edges)));
                 o.street = w.x*s.centerUV + w.y*s.aUV + w.z*s.bUV;
@@ -75,18 +70,13 @@ Shader "Finity/ParcelMass"
                 axis*=sign(da.x*db.y-db.x*da.y)*rsqrt(max(1e-12,dot(axis,axis)));
                 float3 light=mul((float3x3)unity_WorldToObject,_AirSun);
                 o.light=float2(dot(light,axis),dot(light,cross(axis,up)));
-                // Share material colour as well as geometry at each joint.
-                // Only the administrative overlay has a discrete boundary.
-                float t = saturate(log(1+height/180)/3.15);
-                float3 concrete = lerp(float3(.51,.56,.58),float3(.71,.71,.67),saturate(2*t));
-                concrete = lerp(concrete,float3(.85,.77,.63),saturate(2*t-1));
-                o.tint = float4(concrete,(s.edgesAndUse>>16)/255.0);
+                o.role=(s.edgesAndUse>>16)/255.0;
                 return o;
             }
 
             // Use one fixed metric scale from the last 3D rows to orbit.
             // Filter in the projected footprint, including at grazing angles.
-            float RoofLight(Output i,float3 n,float3 view,float density)
+            float RoofLight(Output i,float3 n,float3 view)
             {
                 float2 uv=i.street*_RoofScale;
                 float2 dx=ddx(uv)*1.5,dy=ddy(uv)*1.5;
@@ -103,8 +93,7 @@ Shader "Finity/ParcelMass"
                 float exposure=lerp(.52,1,roofs.a)+.5*(roofs.b-.5*roofs.a);
                 float facing=saturate(dot(n,view));
                 float wall=(1-facing)*saturate(spread*2.8+.32);
-                float surface=exposure*(1-.54*shade-.29*wall);
-                return lerp(.58,surface,saturate(.14+1.12*density));
+                return exposure*(1-.54*shade-.29*wall);
             }
 
             // Match the analytic ground ray even on subpixel slivers, where
@@ -139,17 +128,6 @@ Shader "Finity/ParcelMass"
                 return saturate(z);
             }
 
-            float3 RegionalColor(float3 p)
-            {
-                // Periodic longitude, inclusive polar rows. Fixed LOD avoids
-                // derivative spikes at the longitude wrap.
-                float2 uv = float2(atan2(p.z,p.x)*.1591549431,atan2(p.y,length(p.xz))*.3183098862)+.5;
-                uv.y *= 1-_RegionalHeight_TexelSize.y;
-                float h = tex2Dlod(_RegionalHeight,float4(uv+.5*_RegionalHeight_TexelSize.xy,0,0)).r;
-                float3 concrete = lerp(float3(.40,.46,.49),float3(.65,.68,.66),smoothstep(0,.55,h));
-                return lerp(concrete,float3(.83,.75,.60),smoothstep(.42,.84,h));
-            }
-
             float4 Frag(Output i, out float depth : SV_Depth) : SV_Target
             {
                 float3 d = i.world - _WorldSpaceCameraPos;
@@ -165,13 +143,16 @@ Shader "Finity/ParcelMass"
                 float opacity=outer>start ? smoothstep(start,outer,range) : 1;
                 float3 n = normalize(i.normal);
                 float density=saturate(i.meta.y);
-                float pattern=RoofLight(i,n,-d/range,density);
-                float3 albedo=i.tint.rgb*lerp(.68,.89,density)*pattern;
-                float seam=1-pattern;
+                float pattern=RoofLight(i,n,-d/range);
+                // Mean concrete from HorizonPlan.Tint at the regional mean
+                // tone. Height affects geometry and the air path, not hue.
+                float3 concrete=float3(178,180,171)/255;
+                float3 roof=concrete*pattern;
+                // Integrate unresolved gaps in linear light using the same
+                // exposed rock as the analytic surface between real streets.
+                float3 albedo=sqrt(lerp(CityRock*CityRock,roof*roof,density));
+                float seam=(1-pattern)*density;
 
-                float orbital = smoothstep(200000,1900000,range);
-                if (orbital>0)
-                    albedo = lerp(albedo,RegionalColor(i.planet),orbital);
                 depth=OrbitalDepth(i.clip,i.meta.x,d);
                 if(outer>0 && range<outer+4000 && range>45000)
                 {
@@ -184,8 +165,8 @@ Shader "Finity/ParcelMass"
                 float shadow = 1;
                 float3 color = albedo*Daylight(_WorldSpaceCameraPos+d,n,shadow);
                 if (_ShowUses > 0.5)
-                    color = BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow)*(1-.12*seam);
-                return float4(AerialPerspective(color,d),opacity);
+                    color = BuildingUseColor(i.role,n,saturate(dot(n,_AirSun))*shadow)*(1-.12*seam);
+                return float4(CityPerspective(color,d),opacity);
             }
             ENDHLSL
         }

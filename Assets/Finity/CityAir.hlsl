@@ -13,6 +13,34 @@ float CityDetailWeight(float3 delta)
 sampler2D _CitySunHeights;
 #include "PlanetAtmosphere.hlsl"
 
+sampler2D _CityPaths;
+static const float3 CityRock=float3(.42,.41,.38);
+static const float PathRange=460, PathHeight=24;
+
+// Range, azimuth relative to the sun and endpoint altitude determine
+// the same spherical integral for every street at that location.
+float3 CityPerspective(float3 rgb,float3 d)
+{
+    if(_AirEnabled<.5) return rgb;
+    float dist=length(d);
+    [branch] if(_HorizonRange<=0 || dist>PathRange*1000 || dist<4000)
+        return AerialPerspective(rgb,d);
+    float3 up=normalize(AirPoint(_WorldSpaceCameraPos));
+    float3 lateral=d-up*dot(up,d);
+    float3 sun=_AirSun-up*dot(up,_AirSun);
+    float cosine=dot(lateral,sun)*rsqrt(max(1e-8,dot(lateral,lateral)*dot(sun,sun)));
+    float h=length(AirPoint(_WorldSpaceCameraPos+d))-GroundRadius;
+    float2 coord=sqrt(saturate(float2(length(lateral)*.001/PathRange,.5-.5*cosine)));
+    float slice=19*sqrt(saturate(h/PathHeight));
+    float2 uv=(coord*float2(63,31)+.5+float2(0,floor(slice)*32))/float2(128,640);
+    float2 next=uv+float2(0,1./20);
+    float3 transmission=lerp(tex2Dlod(_CityPaths,float4(uv,0,0)).rgb,
+        tex2Dlod(_CityPaths,float4(next,0,0)).rgb,frac(slice));
+    float3 light=lerp(tex2Dlod(_CityPaths,float4(uv+float2(.5,0),0,0)).rgb,
+        tex2Dlod(_CityPaths,float4(next+float2(.5,0),0,0)).rgb,frac(slice));
+    return AirDisplay(rgb*rgb*transmission+light);
+}
+
 float2 CitySunUV(float3 p)
 {
     return (p.xz-p.y*_AirSun.xz/max(.05,_AirSun.y))/13600+.5;

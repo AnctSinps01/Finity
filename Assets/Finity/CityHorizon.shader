@@ -9,6 +9,7 @@ Shader "Finity/CityHorizon"
         #include "BuildingUse.hlsl"
         #include "HorizonData.hlsl"
         StructuredBuffer<uint> _Selected;
+        float3 _CityEye;
         struct Output
         {
             float4 pos:SV_POSITION;
@@ -16,14 +17,16 @@ Shader "Finity/CityHorizon"
             float3 local:TEXCOORD1;
             nointerpolation float4 tint:COLOR;
             nointerpolation float3 grid:TEXCOORD2;
-            #if defined(REGIONAL)
-                float3 transmission:TEXCOORD3;
-                float3 radiance:TEXCOORD4;
-            #endif
         };
         Output BoxVertex(float3 corner:POSITION,uint instance:SV_InstanceID)
         {
-            Block b=_Blocks[_Selected[instance]];
+            uint selected=_Selected[instance];
+            uint3 flip=(selected>>uint3(29,30,31))&1u;
+            // An odd reflection reverses winding. Permuting the axes
+            // restores it without changing the set of visible faces.
+            if((flip.x^flip.y^flip.z)!=0) corner=corner.zyx;
+            corner=abs(corner-float3(flip));
+            Block b=_Blocks[selected&0x1fffffffu];
             Axes t=_Axes[b.tile];
             float2 x=Pair(b.x),y=Pair(b.y),z=Pair(b.z);
             float3 lo=float3(x.x,z.x,y.x),hi=float3(x.y,z.y,y.y);
@@ -33,21 +36,12 @@ Shader "Finity/CityHorizon"
             if(tier!=2)
             {
                 if(p.y==0) p.y=-1;
-                if(tier==3) p.y-=dot(p.xz,p.xz)/12742000;
+                if(tier>=3) p.y-=dot(p.xz,p.xz)/12742000;
                 p.xz*=1+p.y/6371000;
             }
             Output o;
             o.world=Project(t,p);
             o.pos=UnityWorldToClipPos(o.world);
-            #if defined(REGIONAL)
-                // At this scale a box usually covers many more fragments
-                // than corners. Interpolate air paths across each planar face.
-                float3 ray=o.world-_WorldSpaceCameraPos;
-                float dist=max(1,length(ray));
-                AirPath path=ClearAir(ray/dist,dist*.001);
-                o.transmission=path.transmission;
-                o.radiance=path.radiance;
-            #endif
             o.local=corner;
             o.tint=float4((b.color>>uint4(0,8,16,24))&255u)/255;
             o.grid=float3(b.pattern&255u,(b.pattern>>8)&255u,tier);
@@ -84,7 +78,7 @@ Shader "Finity/CityHorizon"
                 float metres=CityPixelSize(distanceM);
                 float filtered=smoothstep(28,152,metres/max(.48,facing));
                 float shadow=1;
-                if(i.grid.z==1 || i.grid.z==3)
+                if(i.grid.z==1 || i.grid.z>=3)
                 {
                     float fill=.36+.36*facing;
                     float weight=.64*filtered;
@@ -101,11 +95,7 @@ Shader "Finity/CityHorizon"
                 float3 rgb=albedo*Daylight(i.world,n,shadow);
                 if(_ShowUses>.5 && i.grid.z!=2)
                     rgb=BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow);
-                #if defined(REGIONAL)
-                    return float4(AirDisplay(rgb*rgb*i.transmission+i.radiance),1);
-                #else
-                    return float4(AerialPerspective(rgb,d),1);
-                #endif
+                return float4(CityPerspective(rgb,d),1);
             }
             ENDHLSL
         }
@@ -141,6 +131,35 @@ Shader "Finity/CityHorizon"
                 return o;
             }
             float Height(Shadow i):SV_Target { return i.h; }
+            ENDHLSL
+        }
+        Pass
+        {
+            Cull Off ZTest Always ZWrite Off
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex vert_img
+            #pragma fragment Paths
+            float4 Paths(v2f_img i):SV_Target
+            {
+                float2 texel=floor(i.uv*float2(128,640));
+                float3 unit=float3(fmod(texel.x,64)/63,fmod(texel.y,32)/31,floor(texel.y/32)/19);
+                unit*=unit;
+                float3 eye=AirPoint(_CityEye);
+                float3 up=normalize(eye);
+                float3 sun=_AirSun-up*dot(up,_AirSun);
+                if(dot(sun,sun)<1e-10) sun=cross(up,float3(1,0,0));
+                sun=normalize(sun);
+                float cosine=1-2*unit.y;
+                float3 az=cosine*sun+sqrt(saturate(1-cosine*cosine))*cross(up,sun);
+                float horizontal=unit.x*PathRange;
+                float radius=GroundRadius+unit.z*PathHeight;
+                float vertical=sqrt(radius*radius-horizontal*horizontal)-length(eye);
+                float3 delta=horizontal*az+vertical*up;
+                float dist=max(.001,length(delta));
+                AirPath path=IntegrateAir(eye,delta/dist,dist);
+                return float4(texel.x<64 ? path.transmission : path.radiance,1);
+            }
             ENDHLSL
         }
     }
