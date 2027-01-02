@@ -157,6 +157,7 @@ namespace FinityDemo
 
         void Upload(HorizonPlan.Snapshot data)
         {
+            selectionValid=false;
             radius=data.Radius;
             rowsOnly=data.RowsOnly;
             basis=data.Basis;
@@ -313,6 +314,9 @@ namespace FinityDemo
                 Mathf.Sqrt(available*available+clearance*clearance));
         }
 
+        bool selectionValid;
+        (Matrix4x4 basis,Vector3 eye,Vector4 ranges,float cut,float pixels,float deck) selection;
+
         void DrawCut(PlanetFrame frame,bool individual,bool tinted,float residentDeck,float cut)
         {
             if(Range<=0 || (regional!=null && cut<0)) { Hide(); return; }
@@ -323,28 +327,45 @@ namespace FinityDemo
             }
             if(uses.Enabled!=tinted) uses.Toggle();
             var transform=ToWorld(frame,basis);
-            material.SetMatrix("_HorizonToWorld",transform);
-            select.SetMatrix("_HorizonToWorld",transform);
+            SelectVisible(transform,individual,residentDeck,cut);
+            if(regional==null) UpdateShadows(frame,transform);
+        }
+
+        void SelectVisible(Matrix4x4 transform,bool individual,float residentDeck,float cut)
+        {
+            // Keep both the append buffer and indirect count only for an
+            // exact match of every SelectBlocks input. Shadows run separately.
+            var eye=camera.transform.position;
+            var ranges=new Vector4(individual ? (float)CityStream.DetailDistance : 0,
+                HorizonPlan.GroupRange,Range,rowsOnly ? 0 : HorizonPlan.GroupReach);
+            float pixels=.5f*camera.scaledPixelHeight*Mathf.Abs(camera.projectionMatrix.m11);
+            var key=(transform,eye,ranges,cut,pixels,residentDeck);
+            bool same=selectionValid && selection.Equals(key);
             GeometryUtility.CalculateFrustumPlanes(camera,planes);
             for(int i=0;i<6;i++)
             {
                 Vector3 n=planes[i].normal;
-                equations[i]=new Vector4(n.x,n.y,n.z,planes[i].distance);
+                var equation=new Vector4(n.x,n.y,n.z,planes[i].distance);
+                same &= equations[i].Equals(equation);
+                equations[i]=equation;
             }
+            if(same) return;
+            selection=key;
+            selectionValid=true;
+            material.SetMatrix("_HorizonToWorld",transform);
+            select.SetMatrix("_HorizonToWorld",transform);
             select.SetVectorArray("_Planes",equations);
-            select.SetVector("_Eye",camera.transform.position);
-            select.SetVector("_LocalEye",transform.inverse.MultiplyPoint3x4(camera.transform.position));
-            float h=Mathf.Max(0,camera.transform.position.y);
+            select.SetVector("_Eye",eye);
+            select.SetVector("_LocalEye",transform.inverse.MultiplyPoint3x4(eye));
+            float h=Mathf.Max(0,eye.y);
             select.SetFloat("_HorizonDistance",Mathf.Sqrt(h*(12742000+h)));
-            select.SetVector("_Ranges",new Vector4(individual ? (float)CityStream.DetailDistance : 0,
-                HorizonPlan.GroupRange,Range,rowsOnly ? 0 : HorizonPlan.GroupReach));
+            select.SetVector("_Ranges",ranges);
             select.SetFloat("_StreetCut",cut);
-            select.SetFloat("_PixelsPerRadian",.5f*camera.scaledPixelHeight*Mathf.Abs(camera.projectionMatrix.m11));
+            select.SetFloat("_PixelsPerRadian",pixels);
             select.SetFloat("_ResidentDeck",residentDeck);
             visible.SetCounterValue(0);
             DispatchBlocks(0,Count);
             ComputeBuffer.CopyCount(visible,visibleArgs,4);
-            if(regional==null) UpdateShadows(frame,transform);
         }
 
         void DispatchBlocks(int kernel,int count)
@@ -427,6 +448,7 @@ namespace FinityDemo
 
         public void Hide()
         {
+            selectionValid=false;
             if(attached) camera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque,draw);
             attached=false;
         }

@@ -63,7 +63,9 @@ Shader "Finity/City"
         Pass
         {
             Tags { "LightMode"="ShadowCaster" }
-            Cull Off
+            // Each caster is a closed box. Only the sun-facing boundary
+            // can contribute to the maximum height along a light ray.
+            Cull Back
             ZWrite Off ZTest Always
             Blend One One
             BlendOp Max
@@ -84,6 +86,28 @@ Shader "Finity/City"
                 return o;
             }
             float FragShadow(Shadow i):SV_Target { return i.height; }
+            ENDHLSL
+        }
+        // Invoked explicitly by CityStream on the retained height map.
+        Pass
+        {
+            Tags { "LightMode"="CityClear" }
+            Cull Off ZWrite Off ZTest Always Blend Off
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex ClearVertex
+            #pragma fragment ClearHeight
+            float4 _CityErase;
+            float4 ClearVertex(uint i:SV_VertexID):SV_POSITION
+            {
+                float2 corner=float2(i==1 || i==2 || i==4, i==2 || i==4 || i==5);
+                float2 xy=(_CityErase.xy+corner*_CityErase.zw)*2-1;
+                #if UNITY_UV_STARTS_AT_TOP
+                    xy.y=-xy.y;
+                #endif
+                return float4(xy,.5,1);
+            }
+            float ClearHeight():SV_Target { return 0; }
             ENDHLSL
         }
     }

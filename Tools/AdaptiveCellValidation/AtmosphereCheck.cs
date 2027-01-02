@@ -13,6 +13,40 @@ internal static class AtmosphereCheck
         if(!value) throw new Exception(reason);
     }
 
+    // Change only the slant cut, so no origin or sun reset can mask a stale
+    // caster. Check every texel, including streets behind the camera.
+    static void CheckCityShadows(OrbitPreviewController view)
+    {
+        var atlas=(RenderTexture)Shader.GetGlobalTexture("_CitySunHeights");
+        var buffer=new Texture2D(atlas.width,atlas.height,TextureFormat.RFloat,false,true);
+        byte[] Read()
+        {
+            var previous=RenderTexture.active;
+            RenderTexture.active=atlas;
+            try
+            {
+                buffer.ReadPixels(new Rect(0,0,atlas.width,atlas.height),0,0,false);
+                return buffer.GetRawTextureData();
+            }
+            finally { RenderTexture.active=previous; }
+        }
+        try
+        {
+            var original=Read();
+            foreach(int height in new[]{4800,3000})
+            {
+                view.SetAltitudeMeters(height);
+                var incremental=Read();
+                atlas.Release();
+                view.SetAltitudeMeters(height);
+                Require(incremental.AsSpan().SequenceEqual(Read()),"Incremental sunlight differs at "+height);
+                Require(original.AsSpan().SequenceEqual(incremental)==(height==3000),
+                    "City sunlight did not follow the round trip");
+            }
+        }
+        finally { UnityEngine.Object.Destroy(buffer); }
+    }
+
     public static void Run(OrbitPreviewController view)
     {
         Directory.CreateDirectory("SkyReview");
@@ -207,6 +241,7 @@ internal static class AtmosphereCheck
             Debug.Log($"[Region] range={view.RegionalRange} approach={distant} orbit={orbit} double={detailed} districts={far}");
             Capture("approach",3000,-12,35,80);
             Require(view.Flight!=null && view.ReadVisibleBlocks()>0,"No overlap of detailed and distant streets");
+            CheckCityShadows(view);
             Debug.Log($"[Horizon] groups={view.HorizonGroups} originals={view.HorizonBuildings} decks={view.HorizonDecks} rows={view.HorizonRows} beams={view.HorizonSpans} oblique={oblique} down={nadir}");
             view.SetAltitudeMeters(500000);
             camera.Render();

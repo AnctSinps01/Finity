@@ -37,7 +37,9 @@ namespace FinityDemo
             altitude = (float)view.AltitudeMeters;
             limit = aspectLimit;
             near = altitude < Radius*0.01f;
-            horizon = 1.05f*Mathf.Sqrt(altitude*(2*Radius+altitude));
+            // A camera below the rock datum has no tangent to the surface.
+            // Keep the real signed altitude for clipping and projection.
+            horizon = altitude>0 ? 1.05f*Mathf.Sqrt(altitude*(2*Radius+altitude)) : 0;
             float ty = projection.x, tx = ty*projection.y;
             sideX = Mathf.Sqrt(1+tx*tx);
             sideY = Mathf.Sqrt(1+ty*ty);

@@ -65,6 +65,18 @@ public static class DistrictWalkCheck
         var pin=world.Administration.Result.Cities.Example(0);
         view.FlyCity(pin);
         var stream=view.Flight;
+        void FinishPrefetch()
+        {
+            // The first frame must already have every visible tile. Drain
+            // the outer ring before comparing whole-city totals and loads.
+            var ready=new HashSet<ulong>();
+            foreach(var plan in stream.Active) ready.Add(plan.Key);
+            stream.Follow(view.PositionMeters);
+            foreach(var plan in stream.Active)
+                if((plan.Frame.Origin-view.PositionMeters).Length<CityStream.DetailDistance)
+                    Require(ready.Contains(plan.Key),"Late visible city tile "+plan.Key);
+        }
+        FinishPrefetch();
         int count=stream.Count,buildings=stream.Buildings;
         Require(count>0 && buildings>0,"Empty city");
         var home=new Dictionary<ulong,int>();
@@ -97,6 +109,7 @@ public static class DistrictWalkCheck
         Debug.Log("[City] All five demo sites are ordinary world locations, including solid ground at pit");
         foreach(var key in home.Keys) Require(stream.Get(key)==null,"Previous city retained");
         view.FlyCity(pin);
+        FinishPrefetch();
         Require(stream.Count==count && stream.Buildings==buildings,"Lost a block after return");
         foreach(var p in home) Require(stream.Get(p.Key)?.Parts.Count==p.Value,"City drift");
         Debug.Log($"[City] unified scene, landing, return. parcels={count} buildings={buildings}");

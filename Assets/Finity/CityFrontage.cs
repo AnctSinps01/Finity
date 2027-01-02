@@ -98,7 +98,7 @@ namespace FinityDemo
             Grid=grid; Column=column; Band=band;
             int cx=column*CityGrid.Width+CityGrid.Width/2,cy=band*CityGrid.Length+CityGrid.Length/2;
             var chart=grid.Chart;
-            var centre=chart.Origin+chart.Right*cx+chart.Forward*cy;
+            var centre=grid.TileCentre(column,band);
             Frame=new PlanetFrame(centre,chart.Forward);
             origin=centre.Length/R;
             dx=chart.Right.Dot(Frame.Up)/R;

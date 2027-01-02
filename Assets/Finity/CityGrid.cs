@@ -56,6 +56,11 @@ namespace FinityDemo
             return (p.Dot(Chart.Right)*k,p.Dot(Chart.Forward)*k);
         }
 
+        internal PlanetVector TileCentre(int column,int band)
+        {
+            return Chart.Origin+Chart.Right*(column*Width+Width/2)+Chart.Forward*(band*Length+Length/2);
+        }
+
         (double x,double y)[] Polygon(PlanetCell cell)
         {
             var points=new (double x,double y)[cell.Vertices.Length];

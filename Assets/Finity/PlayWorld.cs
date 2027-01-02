@@ -65,7 +65,7 @@ namespace FinityDemo
                     City ??= new CityStream(world,cities,space);
                     if(created && showUses!=City.Uses.Enabled) City.Uses.Toggle();
                     showUses=City.Uses.Enabled;
-                    City.Follow(position);
+                    City.Follow(position,preload:true);
                     City.WalkingAt(position,walking);
                 }
                 else if(City!=null)
