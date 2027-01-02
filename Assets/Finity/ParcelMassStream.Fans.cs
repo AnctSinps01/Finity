@@ -143,11 +143,22 @@ namespace FinityDemo
                     var edge=edges[patch.EdgeStart+i];
                     var uv=shape.Streets[i];
                     AddPoint(edge.a,uv,patch);
+                    // Most neighbours share both endpoints. Only search for
+                    // junctions when another endpoint exists on this plane.
+                    int first=heads[edge.plane];
+                    while(first!=0)
+                    {
+                        var match=edges[first-1];
+                        if((match.a!=edge.a && match.a!=edge.b) ||
+                           (match.b!=edge.a && match.b!=edge.b)) break;
+                        first=match.next;
+                    }
+                    if(first==0) continue;
                     var a=joints[edge.a].Point;
                     var chord=joints[edge.b].Point-a;
                     double lengthSq=chord.LengthSquared;
                     splits.Clear();
-                    for(int link=heads[edge.plane];link!=0;)
+                    for(int link=first;link!=0;)
                     {
                         var other=edges[link-1];
                         link=other.next;

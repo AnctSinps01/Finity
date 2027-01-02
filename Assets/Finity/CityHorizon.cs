@@ -34,8 +34,8 @@ namespace FinityDemo
         int cursor,sliceSize;
         readonly CommandBuffer draw=new CommandBuffer {name="Finity / city horizon"};
         readonly CommandBuffer cast=new CommandBuffer {name="Finity / district shadows"};
-        readonly ComputeBuffer visibleArgs,shadowArgs;
-        ComputeBuffer blocks,axes,visible,casters;
+        readonly ComputeBuffer visibleArgs,edgeArgs,shadowArgs;
+        ComputeBuffer blocks,axes,visible,edge,casters;
         ComputeBuffer spare,incoming,runs;
         int revision;
         readonly Plane[] planes=new Plane[6];
@@ -67,7 +67,9 @@ namespace FinityDemo
             if(!attached) return 0;
             var args=new uint[5];
             visibleArgs.GetData(args);
-            return (int)args[1];
+            int inside=(int)args[1];
+            edgeArgs.GetData(args);
+            return inside+(int)args[1];
         }
 #endif
 
@@ -98,6 +100,7 @@ namespace FinityDemo
                 0,2,3,0,3,1,  0,4,6,0,6,2,  0,1,5,0,5,4
             };
             visibleArgs=Args(18);
+            edgeArgs=Args(18);
             repackKernel=select.FindKernel("Repack");
             if(distant) return;
             // Two 64 x 32 angular/range tables side by side, 20 height slices.
@@ -178,13 +181,16 @@ namespace FinityDemo
             if(visible==null || visible.count<Count)
             {
                 visible?.Release();
+                edge?.Release();
                 visible=new ComputeBuffer(Mathf.NextPowerOfTwo(Count),4,ComputeBufferType.Append);
+                edge=new ComputeBuffer(visible.count,4,ComputeBufferType.Append);
             }
             axes.SetData(data.Frames);
             UploadBlocks(data);
             select.SetBuffer(0,"_Axes",axes);
             select.SetBuffer(0,"_Blocks",blocks);
             select.SetBuffer(0,"_View",visible);
+            select.SetBuffer(0,"_Edge",edge);
             select.SetInt("_Count",Count);
             material.SetBuffer("_Axes",axes);
             material.SetBuffer("_Blocks",blocks);
@@ -192,6 +198,8 @@ namespace FinityDemo
             props.SetBuffer("_Selected",visible);
             draw.Clear();
             draw.DrawMeshInstancedIndirect(cube,0,material,0,visibleArgs,0,props);
+            props.SetBuffer("_Selected",edge);
+            draw.DrawMeshInstancedIndirect(cube,0,material,3,edgeArgs,0,props);
             if(regional!=null) return;
             // Above the group split only streets cast.
             int capacity=Math.Max(Slice,Rows+Spans);
@@ -364,8 +372,10 @@ namespace FinityDemo
             select.SetFloat("_PixelsPerRadian",pixels);
             select.SetFloat("_ResidentDeck",residentDeck);
             visible.SetCounterValue(0);
+            edge.SetCounterValue(0);
             DispatchBlocks(0,Count);
             ComputeBuffer.CopyCount(visible,visibleArgs,4);
+            ComputeBuffer.CopyCount(edge,edgeArgs,4);
         }
 
         void DispatchBlocks(int kernel,int count)
@@ -471,8 +481,10 @@ namespace FinityDemo
             incoming?.Release();
             runs?.Release();
             visible?.Release();
+            edge?.Release();
             casters?.Release();
             visibleArgs.Release();
+            edgeArgs.Release();
             shadowArgs?.Release();
             if(paths!=null) { paths.Release(); GroundSurface.Release(paths); }
             if(working!=null) { working.Release(); GroundSurface.Release(working); }

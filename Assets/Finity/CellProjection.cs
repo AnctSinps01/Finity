@@ -129,23 +129,28 @@ namespace FinityDemo
                 }
                 count *= 2;
                 for (int k=0;k<count;k++) polygon[k] = View(ring[k]-camera);
-                // A bounding sphere strictly inside all six planes needs no clipping.
+                // Clip only against planes touched by the bounding sphere.
+                // Roof allowance can only move the four side planes outwards.
                 float margin = radius+8;
-                if (view.z-margin > -sides[0].w && dx > margin*sideX && dy > margin*sideY &&
-                    Side(sides[5],view) > margin)
-                    return Measure(polygon,count);
+                int mask=0;
+                if(view.z-margin<=-sides[0].w) mask|=1;
+                if(dx<=margin*sideX) mask|=6;
+                if(dy<=margin*sideY) mask|=24;
+                if(Side(sides[5],view)<=margin) mask|=32;
+                return mask==0 ? Measure(polygon,count) : ProjectedArea(count,mask);
             }
-            return ProjectedArea(count);
+            return ProjectedArea(count,31);
         }
 
         static float Side(Vector4 plane, Vector3 v) => plane.x*v.x + plane.y*v.y + plane.z*v.z + plane.w;
 
-        float ProjectedArea(int count)
+        float ProjectedArea(int count,int mask)
         {
             var src = polygon;
             var dst = scratch;
-            for (int side=0;side<(near ? 5 : 6);side++)
+            for (int side=0;mask!=0;side++,mask>>=1)
             {
+                if((mask&1)==0) continue;
                 var plane = sides[side];
                 var a = src[count-1];
                 float sa = Side(plane,a);
@@ -178,8 +183,10 @@ namespace FinityDemo
             {
                 var p = src[i];
                 float x = p.x/p.z, y = p.y/p.z;
-                minX = Mathf.Min(minX,x); minY = Mathf.Min(minY,y);
-                maxX = Mathf.Max(maxX,x); maxY = Mathf.Max(maxY,y);
+                if(x<minX) minX=x;
+                if(y<minY) minY=y;
+                if(x>maxX) maxX=x;
+                if(y>maxY) maxY=y;
                 area += (double)px*y-(double)x*py;
                 px = x; py = y;
             }

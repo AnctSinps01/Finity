@@ -47,6 +47,47 @@ Shader "Finity/CityHorizon"
             o.grid=float3(b.pattern&255u,(b.pattern>>8)&255u,tier);
             return o;
         }
+        float4 Facade(Output i)
+        {
+            float3 d=i.world-_WorldSpaceCameraPos;
+            float distanceM=length(d);
+            float3 n=normalize(cross(ddy(i.world),ddx(i.world)));
+            n*=dot(n,d)>0 ? -1 : 1;
+            // Filter the narrow gaps within a repeated family on the roof
+            // and continue the same grooves down the vertical faces.
+            float2 q=i.local.xz*i.grid.xy;
+            float2 fw=max(.00001,fwidth(q));
+            float2 seam=abs(frac(q+.5)-.5);
+            float2 groove=saturate((.045-seam)/fw+.5)*saturate(1-1.35*fw);
+            groove*=step(.5,q)*step(.5,i.grid.xy-q);
+            float3 albedo=i.tint.rgb*(1-.43*max(groove.x,groove.y));
+            // When an entire row is only a few pixels wide the pixel
+            // contains both roof and wall. Average their projected light
+            // response before the atmospheric path, not two final images.
+            float3 radial=normalize(AirPoint(i.world));
+            float facing=saturate(dot(radial,-d/distanceM));
+            float metres=CityPixelSize(distanceM);
+            float filtered=smoothstep(28,152,metres/max(.48,facing));
+            float shadow=1;
+            if(i.grid.z==1 || i.grid.z>=3)
+            {
+                float fill=.36+.36*facing;
+                float weight=.64*filtered;
+                n=lerp(n,radial*fill,weight);
+                albedo*=1-.09*filtered;
+            }
+            #if !defined(REGIONAL)
+                shadow=CitySun(i.world+n*3);
+            #else
+                // A merged pair of streets has less exposed roof than
+                // the full area of its bounding box.
+                albedo*=.96;
+            #endif
+            float3 rgb=albedo*Daylight(i.world,n,shadow);
+            if(_ShowUses>.5 && i.grid.z!=2)
+                rgb=BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow);
+            return float4(CityPerspective(rgb,d),1);
+        }
         ENDHLSL
         Pass
         {
@@ -54,49 +95,10 @@ Shader "Finity/CityHorizon"
             #pragma target 4.5
             #pragma multi_compile_local _ REGIONAL
             #pragma vertex BoxVertex
-            #pragma fragment Facade
-            float4 Facade(Output i):SV_Target
-            {
-                float3 d=i.world-_WorldSpaceCameraPos;
-                float distanceM=length(d);
-                clip((i.grid.z==2 ? _HorizonDeck : _HorizonRange)-distanceM);
-                float3 n=normalize(cross(ddy(i.world),ddx(i.world)));
-                n*=dot(n,d)>0 ? -1 : 1;
-                // Filter the narrow gaps within a repeated family on the roof
-                // and continue the same grooves down the vertical faces.
-                float2 q=i.local.xz*i.grid.xy;
-                float2 fw=max(.00001,fwidth(q));
-                float2 seam=abs(frac(q+.5)-.5);
-                float2 groove=saturate((.045-seam)/fw+.5)*saturate(1-1.35*fw);
-                groove*=step(.5,q)*step(.5,i.grid.xy-q);
-                float3 albedo=i.tint.rgb*(1-.43*max(groove.x,groove.y));
-                // When an entire row is only a few pixels wide the pixel
-                // contains both roof and wall. Average their projected light
-                // response before the atmospheric path, not two final images.
-                float3 radial=normalize(AirPoint(i.world));
-                float facing=saturate(dot(radial,-d/distanceM));
-                float metres=CityPixelSize(distanceM);
-                float filtered=smoothstep(28,152,metres/max(.48,facing));
-                float shadow=1;
-                if(i.grid.z==1 || i.grid.z>=3)
-                {
-                    float fill=.36+.36*facing;
-                    float weight=.64*filtered;
-                    n=lerp(n,radial*fill,weight);
-                    albedo*=1-.09*filtered;
-                }
-                #if !defined(REGIONAL)
-                    shadow=CitySun(i.world+n*3);
-                #else
-                    // A merged pair of streets has less exposed roof than
-                    // the full area of its bounding box.
-                    albedo*=.96;
-                #endif
-                float3 rgb=albedo*Daylight(i.world,n,shadow);
-                if(_ShowUses>.5 && i.grid.z!=2)
-                    rgb=BuildingUseColor(i.tint.a,n,saturate(dot(n,_AirSun))*shadow);
-                return float4(CityPerspective(rgb,d),1);
-            }
+            #pragma fragment Interior
+            // No discard in the common pass, so depth can reject hidden
+            // fragments before lighting and aerial perspective.
+            float4 Interior(Output i):SV_Target { return Facade(i); }
             ENDHLSL
         }
         Pass
@@ -159,6 +161,21 @@ Shader "Finity/CityHorizon"
                 float dist=max(.001,length(delta));
                 AirPath path=IntegrateAir(eye,delta/dist,dist);
                 return float4(texel.x<64 ? path.transmission : path.radiance,1);
+            }
+            ENDHLSL
+        }
+        Pass
+        {
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma multi_compile_local _ REGIONAL
+            #pragma vertex BoxVertex
+            #pragma fragment Boundary
+            float4 Boundary(Output i):SV_Target
+            {
+                float limit=i.grid.z==2 ? _HorizonDeck : _HorizonRange;
+                clip(limit-distance(i.world,_WorldSpaceCameraPos));
+                return Facade(i);
             }
             ENDHLSL
         }

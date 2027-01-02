@@ -3,6 +3,7 @@
 #pragma kernel Repack
 #include "../HorizonData.hlsl"
 AppendStructuredBuffer<uint> _View;
+AppendStructuredBuffer<uint> _Edge;
 AppendStructuredBuffer<uint> _Casters;
 float4 _Planes[6];
 float3 _Eye;
@@ -88,7 +89,15 @@ void SelectBlocks(uint3 id:SV_DispatchThreadID)
         if(tier>=3) toward.y+=dot(centre.xz,local.xz-centre.xz*.5)/6371000;
     }
     uint3 flip=(uint3)step(0,toward);
-    _View.Append(id.x|(flip.x<<29)|(flip.y<<30)|(flip.z<<31));
+    uint selected=id.x|(flip.x<<29)|(flip.y<<30)|(flip.z<<31);
+    // Range is a lower bound on the combined street radius. BoxVertex
+    // bends signed 16-bit metre coordinates by at most 170 m vertically
+    // and 241 m horizontally. Keep a margin, and always clip rail decks
+    // against their own moving limit.
+    if(tier==2 || distance(_Eye,c)+radius+512>=_Ranges.z)
+        _Edge.Append(selected);
+    else
+        _View.Append(selected);
 }
 
 // Freeze tier selection in the atlas frame while the camera keeps moving.

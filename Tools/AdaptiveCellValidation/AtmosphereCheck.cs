@@ -176,6 +176,10 @@ internal static class AtmosphereCheck
             // Exercise a rolling replacement, including several local origin
             // changes. A partial shadow atlas must never replace the old one.
             Capture("before-crossing",10000,-26,24,55);
+            // Both indirect counts must be reset and repopulated on pitch
+            // changes, even when the preceding cut had no regional blocks.
+            Require(view.ReadVisibleBlocks()==oblique && view.ReadRegionalBlocks()==distant,
+                "Street or regional selection changed on return to the same view");
             int revision=view.HorizonRevision;
             var previousAtlas=Shader.GetGlobalTexture("_DistrictHeights");
             int swaps=0;

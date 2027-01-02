@@ -15,6 +15,9 @@ namespace FinityDemo
         const int MaxCachedTemplates = 16384;
         sealed class UnitTemplate
         {
+            public ParcelMass Mass;
+            public double ParentHeight;
+            public bool RecentlyUsed;
             public PlanetVector Center;
             public PlanetVector[] Corners;
             public Vector3Int[] CornerKeys, PlaneKeys;
@@ -317,15 +320,12 @@ namespace FinityDemo
             for (int i = 0; i < visible.Count; i++)
             {
                 var entry = visible[i];
-                var mass = cities.Parcel(world.Cells, RenderId(entry.Id));
-                double h=mass.Height;
+                var shape=GetOrCreateTemplate(entry);
+                double h=shape.Mass.Height;
                 int weight=Refinement(cache,entry);
                 if(weight<64)
-                {
-                    var parent=cities.Parcel(world.Cells,entry.Id.Ancestor(entry.Id.Level-1));
-                    h=parent.Height+(h-parent.Height)*(weight/64d);
-                }
-                surface.Add(GetOrCreateTemplate(entry),entry.Id,mass,h);
+                    h=shape.ParentHeight+(h-shape.ParentHeight)*(weight/64d);
+                surface.Add(shape,entry.Id,shape.Mass,h);
                 emitted++;
                 if (entry.Id.Level < minL) minL = entry.Id.Level;
                 if (entry.Id.Level > maxL) maxL = entry.Id.Level;
@@ -338,9 +338,8 @@ namespace FinityDemo
             {
                 foreach(var id in nearCity.ResidentParcels)
                 {
-                    var mass=cities.Parcel(world.Cells,RenderId(id));
                     var tmpl=GetOrCreateTemplate(new Entry(id,-1));
-                    surface.Add(tmpl,id,mass,mass.Height);
+                    surface.Add(tmpl,id,tmpl.Mass,tmpl.Mass.Height);
                     TransitionParcels++;
                     minL=Math.Min(minL,id.Level);
                     maxL=Math.Max(maxL,id.Level);
@@ -358,18 +357,27 @@ namespace FinityDemo
 
         UnitTemplate GetOrCreateTemplate(Entry entry)
         {
-            if (templates.TryGetValue(entry.Id, out var existing)) return existing;
+            if (templates.TryGetValue(entry.Id, out var existing))
+            {
+                existing.RecentlyUsed=true;
+                return existing;
+            }
 
             var cell = world.Cells.GetCell(entry.Id);
             int count = cell.Vertices.Length;
             var center = cell.Center.Unit;
             var corners = cell.Vertices.ToArray();
+            // The survey is immutable for the lifetime of the stream. Only
+            // the interpolation weight depends on this camera's projection.
             var created = new UnitTemplate
             {
+                Mass=cities.Parcel(world.Cells,RenderId(entry.Id)),
                 Center = center, Corners = corners,
                 CornerKeys = new Vector3Int[count], PlaneKeys = new Vector3Int[count],
                 Streets = new Vector2[count+1]
             };
+            if(entry.Id.Level>PlanetDetail.PrecomputedLevels && entry.Id.Level<=MaxRenderLevel)
+                created.ParentHeight=cities.Parcel(world.Cells,entry.Id.Ancestor(entry.Id.Level-1)).Height;
             for(int i=0;i<count;i++) corners[i]=corners[i].Unit;
             for(int i=0;i<count;i++)
             {
@@ -397,7 +405,16 @@ namespace FinityDemo
                 double k=R/dir.Dot(chart.Up);
                 created.Streets[i]=offset+new Vector2((float)(dir.Dot(chart.Right)*k),(float)(dir.Dot(chart.Forward)*k));
             }
-            if (templates.Count >= MaxCachedTemplates) templates.Remove(templateOrder.Dequeue());
+            // Give recently visible parcels a second chance. A FIFO can
+            // evict the next visible neighbour on each miss during a turn.
+            while(templates.Count>=MaxCachedTemplates)
+            {
+                var oldest=templateOrder.Dequeue();
+                var shape=templates[oldest];
+                if(!shape.RecentlyUsed) { templates.Remove(oldest); break; }
+                shape.RecentlyUsed=false;
+                templateOrder.Enqueue(oldest);
+            }
             templateOrder.Enqueue(entry.Id);
             templates[entry.Id] = created;
             return created;
